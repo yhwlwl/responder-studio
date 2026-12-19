@@ -12,7 +12,7 @@ import type {
   QuestionType,
 } from '../../shared/types.js';
 import { generateUuidV4 } from '../../shared/uuid.js';
-import { callAiGenerate, OFFLINE_BUILD } from '../api/ai-client.js';
+import { callAiGenerate, HOSTED_DIRECT_BUILD, OFFLINE_BUILD } from '../api/ai-client.js';
 
 interface AiAssistantModalProps {
   initialTask: AiTaskType;
@@ -62,10 +62,13 @@ export function AiAssistantModal({
   const [result, setResult] = useState<AiGenerateResult | null>(null);
   const [selectedIndexes, setSelectedIndexes] = useState<Set<number>>(new Set());
 
-  const hasClientConfig = Boolean(clientAiConfig?.endpoint?.trim() && clientAiConfig?.model?.trim());
+  const hasClientConfig = Boolean(
+    clientAiConfig?.endpoint?.trim() && clientAiConfig?.model?.trim() &&
+      (!HOSTED_DIRECT_BUILD || clientAiConfig?.apiKey?.trim()),
+  );
   const canCallAi =
-    (serverConfig.aiEnabled && !OFFLINE_BUILD) ||
-    (hasClientConfig && (serverConfig.allowClientAiConfig || OFFLINE_BUILD));
+    (serverConfig.aiEnabled && !OFFLINE_BUILD && !HOSTED_DIRECT_BUILD) ||
+    (hasClientConfig && (serverConfig.allowClientAiConfig || OFFLINE_BUILD || HOSTED_DIRECT_BUILD));
 
   const dedupHits = useMemo(() => {
     if (!result || result.task !== 'batch_generate') return new Map<number, number>();
@@ -216,7 +219,9 @@ export function AiAssistantModal({
           {!canCallAi && (
             <div className="inline-alert info">
               <span>
-                当前尚未启用可用 AI 接口。管理员可在服务端配置 OpenAI-Compatible 环境变量；或若开启了自定义 AI（BYOK），你可在「设置」中填入自己的接口、模型与 API Key。
+                {HOSTED_DIRECT_BUILD
+                  ? '请先在「设置」填写自己的 AI 服务接口、模型和 Key。Key 只在当前页面有效。'
+                  : '当前尚未启用可用 AI 接口。管理员可在服务端配置 OpenAI-Compatible 环境变量；或若开启了自定义 AI（BYOK），你可在「设置」中填入自己的接口、模型与 API Key。'}
               </span>
               <button type="button" className="btn btn-sm" onClick={onOpenSettings}>
                 打开设置
@@ -317,6 +322,12 @@ export function AiAssistantModal({
               onChange={(e) => setExtraInstructions(e.target.value)}
             />
           </label>
+
+          {HOSTED_DIRECT_BUILD && canCallAi && clientAiConfig && (
+            <div className="field-hint" style={{ overflowWrap: 'anywhere' }}>
+              点击生成后，本次指令、所选题目文本和 Key 将由浏览器直接发送至 {clientAiConfig.endpoint}，不会经过本站。不发送图片、音频或完整题库。
+            </div>
+          )}
 
           {/* 结构化结果预览 */}
           {result?.task === 'batch_generate' && (

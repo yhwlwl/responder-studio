@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ClientAiConfig, PublicServerConfig } from '../../shared/types.js';
-import { OFFLINE_BUILD } from '../api/ai-client.js';
+import { HOSTED_DIRECT_BUILD, OFFLINE_BUILD, resolveHostedAiEndpoint } from '../api/ai-client.js';
 
 interface SettingsModalProps {
   nickname: string;
@@ -34,11 +34,24 @@ export function SettingsModal({
   const [endpoint, setEndpoint] = useState(clientAiConfig?.endpoint ?? '');
   const [model, setModel] = useState(clientAiConfig?.model ?? '');
   const [apiKey, setApiKey] = useState(clientAiConfig?.apiKey ?? '');
+  const [aiError, setAiError] = useState('');
   const [cleaning, setCleaning] = useState(false);
 
-  const allowByok = serverConfig.allowClientAiConfig || OFFLINE_BUILD;
+  const allowByok = serverConfig.allowClientAiConfig || OFFLINE_BUILD || HOSTED_DIRECT_BUILD;
 
   function saveAll() {
+    if (HOSTED_DIRECT_BUILD && (endpoint.trim() || model.trim() || apiKey.trim())) {
+      try {
+        if (!endpoint.trim() || !model.trim()) throw new Error('请同时填写 AI 服务接口及模型。');
+        resolveHostedAiEndpoint(endpoint);
+        if (apiKey.trim() && !/^[\x21-\x7e]+$/.test(apiKey.trim())) {
+          throw new Error('API Key 格式无效，请检查是否夹有空格或换行。');
+        }
+      } catch (error) {
+        setAiError(error instanceof Error ? error.message : 'AI 配置无效。');
+        return;
+      }
+    }
     onSaveNickname(nameDraft.trim());
     onSaveAccessCode(codeDraft.trim());
     if (allowByok) {
@@ -52,7 +65,9 @@ export function SettingsModal({
         onSaveClientAi(null);
       }
     }
-    onNotify('设置已保存在本地浏览器。');
+    onNotify(HOSTED_DIRECT_BUILD && apiKey.trim()
+      ? '接口和模型已保存；API Key 仅在当前页面有效。'
+      : '设置已保存在本地浏览器。');
     onClose();
   }
 
@@ -94,42 +109,62 @@ export function SettingsModal({
             <div className="field-head">
               <span className="field-label">自定义 OpenAI-Compatible AI 配置（BYOK）</span>
               <span className={`badge ${allowByok ? 'ready' : ''}`}>
-                {OFFLINE_BUILD ? '离线直连' : allowByok ? '服务端已允许' : '管理员未开启'}
+                {HOSTED_DIRECT_BUILD ? '浏览器直连' : OFFLINE_BUILD ? '离线直连' : allowByok ? '服务端已允许' : '管理员未开启'}
               </span>
             </div>
             <div className="field-hint">
+              {HOSTED_DIRECT_BUILD ? (
+                <>
+                  每位出题人使用自己的 API Key，本站不提供共享密钥。仅在主动点击生成时，浏览器将请求内容和 API Key 直接发送给下方服务，不经过本站。
+                  接口和模型记在本机；Key 只留在当前页面，刷新或关闭后需重新填写。
+                </>
+              ) : (<>
               {serverConfig.aiEnabled
                 ? `服务端已默认启用托管 AI（模型提示：${serverConfig.defaultModelHint ?? '已配置'}），留空下方配置即可直接使用。`
                 : '服务端未默认配置全局 AI 密钥。'}
               {allowByok
                 ? ' 密钥仅保存在当前浏览器 localStorage 中，绝不落盘到服务端日志。'
                 : ' 如需允许同学自带 API Key，请联系运维将环境变量 ALLOW_CLIENT_AI_CONFIG 设为 true。'}
+              </>)}
             </div>
 
             {allowByok && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 6 }}>
                 <input
                   className="input"
-                  placeholder="Base URL 或完整接口（如 https://api.deepseek.com/v1）"
+                  aria-label="AI 服务接口"
+                  placeholder={HOSTED_DIRECT_BUILD ? 'HTTPS Base URL 或完整接口' : 'Base URL 或完整接口（如 https://api.deepseek.com/v1）'}
+                  spellCheck={false}
+                  autoCapitalize="none"
                   value={endpoint}
-                  onChange={(e) => setEndpoint(e.target.value)}
+                  onChange={(e) => {
+                    if (HOSTED_DIRECT_BUILD && e.target.value !== endpoint) setApiKey('');
+                    setEndpoint(e.target.value);
+                    setAiError('');
+                  }}
                 />
                 <input
                   className="input"
+                  aria-label="AI 模型名称"
                   placeholder="模型名称（如 deepseek-chat / gpt-4o-mini / qwen-plus）"
                   value={model}
-                  onChange={(e) => setModel(e.target.value)}
+                  onChange={(e) => { setModel(e.target.value); setAiError(''); }}
                 />
                 <input
                   className="input"
                   type="password"
-                  placeholder="API Key（可选，如无鉴权接口可留空）"
+                  aria-label="AI API Key"
+                  autoComplete={HOSTED_DIRECT_BUILD ? 'off' : undefined}
+                  placeholder={HOSTED_DIRECT_BUILD ? '自己的 API Key（不保存）' : 'API Key（可选，如无鉴权接口可留空）'}
                   value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
+                  onChange={(e) => { setApiKey(e.target.value); setAiError(''); }}
                 />
                 <div className="field-hint">
-                  注意：服务端代理模式强制拦截内网/回环/云元数据地址，且默认仅允许 https://。
+                  {HOSTED_DIRECT_BUILD
+                    ? '仅使用你信任、支持浏览器跨域请求（CORS）的 HTTPS 服务。不要把保密赛题发送给外部服务。'
+                    : '注意：服务端代理模式强制拦截内网/回环/云元数据地址，且默认仅允许 https://。'}
                 </div>
+                {aiError && <div role="alert" className="field-hint">{aiError}</div>}
               </div>
             )}
           </div>

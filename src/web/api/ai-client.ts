@@ -8,8 +8,19 @@ import type {
 
 export const OFFLINE_BUILD =
   typeof __OFFLINE_BUILD__ !== 'undefined' && Boolean(__OFFLINE_BUILD__);
+export const HOSTED_DIRECT_BUILD =
+  typeof __HOSTED_DIRECT_AI__ !== 'undefined' && Boolean(__HOSTED_DIRECT_AI__);
 
 export async function fetchPublicServerConfig(): Promise<PublicServerConfig> {
+  if (HOSTED_DIRECT_BUILD) {
+    return {
+      siteName: 'Responder 出题工作台',
+      aiEnabled: false,
+      allowClientAiConfig: true,
+      requiresAccessCode: false,
+      siteLockUi: false,
+    };
+  }
   if (OFFLINE_BUILD) {
     return {
       siteName: 'Responder 出题工作台（离线单文件版）',
@@ -54,6 +65,35 @@ function buildDirectEndpoint(raw: string): string {
   } catch {
     return `${trimmed}/chat/completions`;
   }
+}
+
+export function resolveHostedAiEndpoint(raw: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    throw new Error('请填写有效的 HTTPS 接口地址。');
+  }
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (
+    url.protocol !== 'https:' || url.username || url.password ||
+    url.href.includes('?') || url.href.includes('#') ||
+    !host.includes('.') || /[^a-z\d.-]/.test(host) || /^\d[.\d]*$/.test(host) ||
+    /\.(?:local|localhost|internal|lan|home|onion)$/.test(host)
+  ) {
+    throw new Error('请使用不含账号、参数或片段的公网 HTTPS 服务域名，不支持本机或内网地址。');
+  }
+  if (
+    (typeof location !== 'undefined' && url.origin === location.origin) ||
+    /(?:^|\.)stacdqz\.tech$/.test(host) || /^responder-studio(?:-[a-z\d-]+)?\.vercel\.app$/.test(host)
+  ) {
+    throw new Error('本站不是 AI 代理。请填写你信任的外部 AI 服务接口。');
+  }
+  const cleanPath = url.pathname.replace(/\/+$/, '');
+  url.pathname = cleanPath.endsWith('/chat/completions')
+    ? cleanPath
+    : `${cleanPath || '/v1'}/chat/completions`;
+  return url;
 }
 
 function buildClientDirectMessages(req: AiGenerateRequest) {
@@ -111,6 +151,107 @@ function buildClientDirectMessages(req: AiGenerateRequest) {
   ];
 }
 
+const HOSTED_AI_MAX_RESPONSE = 512 * 1024;
+
+async function readHostedAiJson(response: Response): Promise<unknown> {
+  const declared = Number(response.headers.get('content-length') || '0');
+  if (!response.body || declared > HOSTED_AI_MAX_RESPONSE) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('AI 响应过大或为空。');
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let size = 0;
+  let json = '';
+  try {
+    for (;;) {
+      const item = await reader.read();
+      if (item.done) break;
+      size += item.value.byteLength;
+      if (size > HOSTED_AI_MAX_RESPONSE) {
+        void reader.cancel().catch(() => {});
+        throw new Error('AI 响应过大。');
+      }
+      json += decoder.decode(item.value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  try {
+    return JSON.parse(json + decoder.decode());
+  } catch {
+    throw new Error('AI 服务返回的不是有效 JSON。');
+  }
+}
+
+export async function callHostedClientAi(
+  request: AiGenerateRequest,
+  config?: ClientAiConfig | null,
+): Promise<AiGenerateResult> {
+  const model = config?.model.trim();
+  const key = config?.apiKey.trim();
+  if (!config || !model || !key) {
+    throw new Error('请在「设置」填写自己的 HTTPS AI 接口、模型和 API Key。');
+  }
+  if (!/^[\x21-\x7e]+$/.test(key)) {
+    throw new Error('API Key 格式无效，请检查是否夹有空格或换行。');
+  }
+  const endpoint = resolveHostedAiEndpoint(config.endpoint);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 45_000);
+  try {
+    let response: Response;
+    try {
+      response = await fetch(endpoint, {
+        method: 'POST',
+        mode: 'cors',
+        credentials: 'omit',
+        redirect: 'error',
+        referrerPolicy: 'no-referrer',
+        cache: 'no-store',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${key}`,
+        },
+        body: JSON.stringify({
+          model,
+          messages: buildClientDirectMessages(request),
+          temperature: request.task === 'polish' ? 0.3 : 0.6,
+        }),
+      });
+    } catch {
+      throw new Error(controller.signal.aborted
+        ? 'AI 服务请求超时。'
+        : '无法直连 AI 服务。请检查接口是否可用、允许浏览器跨域请求（CORS），且不会重定向。');
+    }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error(`AI 服务返回 HTTP ${response.status}，请检查接口、模型及密钥权限。`);
+    }
+    let data: { choices?: Array<{ message?: { content?: string } }> };
+    try {
+      data = (await readHostedAiJson(response)) as typeof data;
+    } catch (err) {
+      if (controller.signal.aborted) throw new Error('AI 服务响应超时。');
+      throw err;
+    }
+    const content = data?.choices?.[0]?.message?.content;
+    if (typeof content !== 'string') throw new Error('AI 服务返回格式与接口不兼容。');
+    try {
+      return validateAiTaskResponse(request.task, content, {
+        type: request.params.type,
+        level: request.params.level,
+        mediaKind: request.params.mediaKind,
+      });
+    } catch {
+      throw new Error('AI 响应不符合题目格式，未写入题库。');
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function callAiGenerate(
   request: AiGenerateRequest,
   options: {
@@ -119,6 +260,9 @@ export async function callAiGenerate(
     preferClientDirect?: boolean;
   },
 ): Promise<AiGenerateResult> {
+  if (HOSTED_DIRECT_BUILD) {
+    return callHostedClientAi(request, options.clientAiConfig);
+  }
   const payload: AiGenerateRequest = {
     ...request,
     ...(options.clientAiConfig?.endpoint?.trim()

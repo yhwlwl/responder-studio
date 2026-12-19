@@ -14,6 +14,7 @@ import {
 } from '../shared/validate.js';
 import {
   fetchPublicServerConfig,
+  HOSTED_DIRECT_BUILD,
   OFFLINE_BUILD,
   verifySiteAccessCode,
 } from './api/ai-client.js';
@@ -41,6 +42,7 @@ import { formatBytes, type IngestedMediaOutcome } from './media/media-utils.js';
 const LS_NICKNAME = 'responder_studio_nickname';
 const LS_ACCESS_CODE = 'responder_studio_access_code';
 const LS_CLIENT_AI = 'responder_studio_client_ai';
+const LS_HOSTED_AI_PREFS = 'responder_studio_hosted_ai_preferences';
 
 interface ToastItem {
   id: number;
@@ -50,14 +52,14 @@ interface ToastItem {
 
 function loadClientAiFromStorage(): ClientAiConfig | null {
   try {
-    const raw = localStorage.getItem(LS_CLIENT_AI);
+    const raw = localStorage.getItem(HOSTED_DIRECT_BUILD ? LS_HOSTED_AI_PREFS : LS_CLIENT_AI);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<ClientAiConfig>;
     if (typeof parsed.endpoint === 'string' && typeof parsed.model === 'string') {
       return {
         endpoint: parsed.endpoint,
         model: parsed.model,
-        apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+        apiKey: !HOSTED_DIRECT_BUILD && typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
       };
     }
   } catch {
@@ -71,7 +73,7 @@ export function App() {
   const [serverConfig, setServerConfig] = useState<PublicServerConfig>({
     siteName: 'Responder 出题工作台',
     aiEnabled: false,
-    allowClientAiConfig: OFFLINE_BUILD,
+    allowClientAiConfig: OFFLINE_BUILD || HOSTED_DIRECT_BUILD,
     requiresAccessCode: false,
     siteLockUi: false,
   });
@@ -281,11 +283,12 @@ export function App() {
   }, [questions, filters]);
 
   const aiAvailable =
-    (serverConfig.aiEnabled && !OFFLINE_BUILD) ||
+    (serverConfig.aiEnabled && !OFFLINE_BUILD && !HOSTED_DIRECT_BUILD) ||
     Boolean(
       clientAiConfig?.endpoint?.trim() &&
         clientAiConfig?.model?.trim() &&
-        (serverConfig.allowClientAiConfig || OFFLINE_BUILD),
+        (!HOSTED_DIRECT_BUILD || clientAiConfig?.apiKey?.trim()) &&
+        (serverConfig.allowClientAiConfig || OFFLINE_BUILD || HOSTED_DIRECT_BUILD),
     );
 
   function saveNickname(name: string) {
@@ -303,6 +306,11 @@ export function App() {
 
   function saveClientAi(cfg: ClientAiConfig | null) {
     setClientAiConfig(cfg);
+    if (HOSTED_DIRECT_BUILD) {
+      if (cfg) localStorage.setItem(LS_HOSTED_AI_PREFS, JSON.stringify({ endpoint: cfg.endpoint, model: cfg.model }));
+      else localStorage.removeItem(LS_HOSTED_AI_PREFS);
+      return;
+    }
     if (cfg) localStorage.setItem(LS_CLIENT_AI, JSON.stringify(cfg));
     else localStorage.removeItem(LS_CLIENT_AI);
   }
