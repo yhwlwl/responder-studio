@@ -30,7 +30,7 @@
       ]
     },
     {
-      "source": "/(api/config|healthz)",
+      "source": "/(api/config|healthz|deployment.json)",
       "headers": [
         {
           "key": "Cache-Control",
