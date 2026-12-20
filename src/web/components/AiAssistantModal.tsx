@@ -1,8 +1,9 @@
 import { emptyDifficultyReference, loadDifficultyReference, referenceIssue, saveDifficultyReference, type DifficultyReference } from '../db/difficulty-reference.js';
 import '../styles/difficulty-reference.css';
 import { inspectQuestion } from './local-question-check.js';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { canSendQuizText } from '../../shared/txt-intake.js';
+import { combineTextBatches, type TextBatch } from './txt-collection.js';
 import { QUESTION_LEVEL_LABELS, QUESTION_TYPE_LABELS } from '../../shared/constants.js';
 import { findDuplicatesForCandidate } from '../../shared/dedup.js';
 import type { AiGenerateResult, AiTaskType, ClientAiConfig, PublicServerConfig, QuestionRecord } from '../../shared/types.js';
@@ -16,7 +17,7 @@ interface Props {
   initialSource?: string;
   onSourceChange?: (source:string)=>void;
   localPreview?: ReactNode;
-  uploadedBatch?: { filename: string; index: number; total: number; saved: readonly number[]; onSelect: (index: number) => void };
+  uploadedFile?: { filename: string; batches: readonly string[] };
   placement: 'editor' | 'workspace';
   currentQuestion: QuestionRecord | null;
   allQuestions: readonly QuestionRecord[];
@@ -69,7 +70,30 @@ export function AiAssistantModal(p: Props) {
   const [focused, setFocused] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [result, setResult] = useState<AiGenerateResult | null>(null);
+  const [singleResult, setResult] = useState<AiGenerateResult | null>(null);
+  const [batches, setBatches] = useState<TextBatch[]>([]);
+  const [started, setStarted] = useState(false);
+  const [pausing, setPausing] = useState(false);
+  const [reviewedUnmapped, setReviewedUnmapped] = useState(false);
+  const [acceptPartial, setAcceptPartial] = useState(false);
+  const mounted = useRef(false);
+  const queue = useRef({ running:false, stop:false });
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; queue.current.stop = true; };
+  }, []);
+  const sources = p.uploadedFile?.batches;
+  const combined = useMemo(() => sources ? combineTextBatches(sources, batches) : null, [sources, batches]);
+  const result = sources ? combined : singleResult;
+  const pendingBatches = sources?.flatMap((_, i) => batches[i] ? [] : [i]) ?? [];
+  const failedBatches = sources?.flatMap((_, i) => {
+    const batch = batches[i];
+    return batch && 'error' in batch ? [{ index:i, error:batch.error }] : [];
+  }) ?? [];
+  const completedBatches = batches.filter(batch => batch && 'result' in batch).length;
+  const fileReady = Boolean(sources && (completedBatches === sources.length || (acceptPartial && completedBatches > 0 && !pendingBatches.length)));
+  const requiresUnmappedReview = Boolean(result?.task === 'format_convert' && result.unmappedLines.length && !reviewedUnmapped);
+  const fileTooLarge = Boolean(sources && (sources.length > 40 || sources.some(s => !canSendQuizText(s))));
   const [sent, setSent] = useState<readonly QuestionRecord[]>([]);
 
   const byok = Boolean(
@@ -97,10 +121,10 @@ export function AiAssistantModal(p: Props) {
   const batchTooLarge = task !== 'format_convert' && new TextEncoder().encode(JSON.stringify(items)).length > 48_000;
 
   const readyToImport = result?.task === 'format_convert'
-    ? result.candidates.flatMap((q,i)=>q.type!==null && !q.missingFields.length ? [i] : [])
+    ? result.candidates.flatMap((q)=>q.type!==null && !q.missingFields.length ? [q.sourceLines[0]] : [])
     : [];
   const sourceLines = source.split(/\r\n|\n|\r/);
-  const oversizedSource = !canSendQuizText(source);
+  const oversizedSource = sources ? fileTooLarge : !canSendQuizText(source);
   const byResultId = (id: string) => sent[Number(id) - 1];
   const dup = useMemo(() => {
     if (result?.task !== 'format_convert') return [];
@@ -108,12 +132,54 @@ export function AiAssistantModal(p: Props) {
     return candidates.map((q) => findDuplicatesForCandidate(q, [...p.allQuestions, ...candidates])[0]);
   }, [result, p.allQuestions]);
 
+  const readyWithoutDuplicates = result?.task === 'format_convert'
+    ? result.candidates.flatMap((q,i)=>q.type!==null && !q.missingFields.length && !dup[i] ? [q.sourceLines[0]] : [])
+    : [];
+  const allPicked = readyToImport.length > 0 && readyToImport.every(id => picked.includes(id));
+
   function resetResult() {
     setResult(null);
     setError('');
     setPicked([]);
+    setReviewedUnmapped(false);
     setApplied([]);
     setFocused(null);
+  }
+
+  async function organizeFile(indices: readonly number[]) {
+    if (!sources || !canCall || fileTooLarge || queue.current.running || !indices.length) return;
+    queue.current = { running:true, stop:false };
+    setBusy(true);
+    setStarted(true);
+    setPausing(false);
+    setAcceptPartial(false);
+    setReviewedUnmapped(false);
+    let cursor = 0;
+    const worker = async () => {
+      while (!queue.current.stop && mounted.current && cursor < indices.length) {
+        const i = indices[cursor++];
+        let next: TextBatch;
+        try {
+          const out = await callAiGenerate({ task:'format_convert', params:{source:sources[i]} }, {
+            accessCode:p.accessCode, clientAiConfig:byok ? p.clientAiConfig : null, preferClientDirect:OFFLINE_BUILD,
+          });
+          if (out.task !== 'format_convert' || !out.candidates.length) throw new Error('没有识别到题目。');
+          next = { result:out };
+        } catch (err) {
+          next = { error:err instanceof Error ? err.message : '本段未处理成功。' };
+        }
+        if (mounted.current) setBatches(previous => {
+          const updated = [...previous];
+          updated[i] = next;
+          return updated;
+        });
+      }
+    };
+    try { await Promise.all(Array.from({length:Math.min(2,indices.length)}, () => worker())); }
+    finally {
+      queue.current.running = false;
+      if (mounted.current) { setBusy(false); setPausing(false); }
+    }
   }
 
   async function run() {
@@ -140,11 +206,11 @@ export function AiAssistantModal(p: Props) {
   }
 
   async function importDrafts() {
-    if (result?.task !== 'format_convert') return;
+    if (busy || result?.task !== 'format_convert' || requiresUnmappedReview || (sources && !fileReady)) return;
     const now = new Date().toISOString();
     const author = p.defaultAuthor.trim();
-    const records = result.candidates.flatMap((q, i): QuestionRecord[] =>
-      !picked.includes(i) || q.type === null || q.missingFields.length ? [] : [{
+    const records = result.candidates.flatMap((q): QuestionRecord[] =>
+      !picked.includes(q.sourceLines[0]) || q.type === null || q.missingFields.length ? [] : [{
         uid: generateUuidV4(), type: q.type, level: 0, status: 'draft',
         content: q.content, answer: q.answer, notes: q.notes,
         ...(q.type === 0 ? { options: tuple(q.options) } : {}),
@@ -205,23 +271,20 @@ export function AiAssistantModal(p: Props) {
           </ol>}
           {task === 'format_convert' ? (
             <div className="field">
-              <div className="field-head"><label className="field-label" htmlFor="ai-source-text">{p.uploadedBatch ? '文件原文' : '粘贴题目原文'}</label></div>
-              {p.uploadedBatch && <div className="txt-batch-bar">
-                <span>{p.uploadedBatch.filename}</span>
-                {p.uploadedBatch.total > 1 && <label>
-                  <span>整理批次</span>
-                  <select className="input" aria-label="整理批次" value={p.uploadedBatch.index} disabled={busy}
-                    onChange={e => p.uploadedBatch?.onSelect(Number(e.target.value))}>
-                    {Array.from({length:p.uploadedBatch.total}, (_, i) => <option key={i} value={i}>
-                      第 {i+1} / {p.uploadedBatch?.total} 批{p.uploadedBatch?.saved.includes(i) ? ' · 已保存' : ''}
-                    </option>)}
-                  </select>
-                </label>}
-              </div>}
-              {oversizedSource && !p.localPreview && <span role="alert">这一段超过 400 行或 16 KB，不能发送。请按完整题目拆成小段再整理；没有截断原文。</span>}
-              <textarea id="ai-source-text" className="textarea" rows={7} disabled={busy} value={source}
-                placeholder="保留原编号、选项和明确标注的答案。AI 不会补写缺失内容。"
-                onChange={(e) => { updateSource(e.target.value); resetResult(); }} />
+              {p.uploadedFile ? <>
+                <div className="txt-batch-bar">
+                  <span>{p.uploadedFile.filename}</span>
+                  {started && <span role="status">已完成 {completedBatches} / {sources?.length} 段{failedBatches.length ? ` · ${failedBatches.length} 段待重试` : ''}</span>}
+                </div>
+                {fileTooLarge && <p role="alert">文件过长或找不到安全的题目分隔。请按完整题目拆成较小的文件，原文没有截断。</p>}
+                <details><summary>查看文件原文</summary><textarea aria-label="文件原文" className="textarea" rows={7} value={source} readOnly /></details>
+              </> : <>
+                <div className="field-head"><label className="field-label" htmlFor="ai-source-text">粘贴题目原文</label></div>
+                {oversizedSource && !p.localPreview && <span role="alert">这一段超过 400 行或 16 KB，不能发送。请按完整题目拆成小段再整理；没有截断原文。</span>}
+                <textarea id="ai-source-text" className="textarea" rows={7} disabled={busy} value={source}
+                  placeholder="保留原编号、选项和明确标注的答案。AI 不会补写缺失内容。"
+                  onChange={(e) => { updateSource(e.target.value); resetResult(); }} />
+              </>}
               {p.localPreview}
             </div>
           ) : (
@@ -286,30 +349,39 @@ export function AiAssistantModal(p: Props) {
           )}
           {batchTooLarge && <p role="alert">所选题的文字太多，请减少题目数量后再处理。</p>}
           {!p.localPreview && <div className="ai-send-note">
-            {task === 'assess_difficulty' ? <>点「评估难度」才会将所选题目、标准和参考题发送至 {destination}。</> : inline ? <>只发送本题文字至 {destination}，不发送附件。</> : <>将发送至 {destination}：{task === 'format_convert' ? '上方粘贴的原文' : `选中的 ${chosen.length} 道题`}。不发送附件或整个题库。</>}
+            {sources ? <>点「整理整份」后，文件文字会分段发送至 {destination}，不会自动存入题库。</> : task === 'assess_difficulty' ? <>点「评估难度」才会将所选题目、标准和参考题发送至 {destination}。</> : inline ? <>只发送本题文字至 {destination}，不发送附件。</> : <>将发送至 {destination}：{task === 'format_convert' ? '上方粘贴的原文' : `选中的 ${chosen.length} 道题`}。不发送附件或整个题库。</>}
           </div>}
 
+          {failedBatches.length > 0 && <div className="inline-alert warn txt-failed" role="alert">
+            <div><strong>{failedBatches.length} 段未完成，已整理的结果会保留。</strong>
+              {failedBatches.map(b => <div key={b.index}>
+                <span>第 {b.index+1} 段：{b.error}</span>{' '}
+                <button type="button" className="btn btn-sm" disabled={busy || !canCall} onClick={() => void organizeFile([b.index])}>重试第 {b.index+1} 段</button>
+              </div>)}
+              {!pendingBatches.length && completedBatches > 0 && <label>
+                <input type="checkbox" checked={acceptPartial} onChange={e => setAcceptPartial(e.target.checked)} disabled={busy} /> 只存已整理的题目，暂不导入未完成部分
+              </label>}
+            </div>
+          </div>}
           {error && <div className="inline-alert err" role="alert">{error}</div>}
           {!p.localPreview && result?.task === 'format_convert' && <section aria-label="格式整理结果">
             <div className="ai-results-head"><div><h3>核对原文和提取结果</h3><p className="ai-small">可导入 {readyToImport.length} 道 · 待补 {result.candidates.length-readyToImport.length} 道</p></div>
-              {!result.unmappedLines.length && readyToImport.some(i=>!dup[i] && !picked.includes(i)) && <button type="button" className="btn btn-sm" disabled={busy} onClick={()=>setPicked([...new Set([...picked,...readyToImport.filter(i=>!dup[i])])])}>选中无重复的完整题</button>}
+              {(!sources || fileReady) && readyToImport.length > 0 && <div className="txt-batch-bar">
+                <button type="button" className="btn btn-sm" disabled={busy || requiresUnmappedReview}
+                  onClick={() => setPicked(allPicked ? [] : readyToImport)}>{allPicked ? '取消全选' : '全选可导入题目'}</button>
+                {readyToImport.length !== readyWithoutDuplicates.length && <button type="button" className="btn btn-sm"
+                  disabled={busy || requiresUnmappedReview} onClick={() => setPicked(readyWithoutDuplicates)}>仅选无重复题</button>}
+              </div>}
             </div>
             {!result.candidates.length && <p>没有可识别的题目，请核对原文标记。</p>}
             {result.unmappedLines.length > 0 && <details open>
-              <summary>有 {result.unmappedLines.length} 行未识别，不会导入这些行。请核对后逐题勾选</summary>
+              <summary>有 {result.unmappedLines.length} 行未识别，不会导入这些行。请先核对原文。</summary>
               <pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{result.unmappedLines.map((line) => `${line}  ${sourceLines[line - 1] ?? ''}`).join('\n')}</pre>
+              <label><input type="checkbox" checked={reviewedUnmapped} onChange={e => setReviewedUnmapped(e.target.checked)} disabled={busy} /> 已核对未识别行</label>
             </details>}
             {result.candidates.map((q, i) => {
               const missing = q.type === null || q.missingFields.length > 0;
-              return <div className="field ai-result-card" key={i}>
-                <label>
-                  <input type="checkbox" disabled={busy || missing} checked={picked.includes(i)}
-                    onChange={(e) => { setPicked((prev) => e.target.checked ? [...prev, i] : prev.filter((x) => x !== i)); }} />
-                  <strong>{i + 1}. {q.type === null ? '待确认题型' : QUESTION_TYPE_LABELS[q.type]}</strong>
-                </label>
-                {missing && <div className="inline-alert warn">待补：{q.missingFields.map((f) => fields[f] ?? f).join('、') || '题型'}。在上方粘贴框补齐原文中缺少的字段，再点「重新处理」。</div>}
-                {dup[i] && <div className="inline-alert warn">可能重复（{Math.round(dup[i].similarity * 100)}%）：{dup[i].targetPreview}。核对后仍可勾选。</div>}
-                <div className="ai-compare">
+              const compare = <div className="ai-compare">
                   <div className="ai-compare-source">
                     <strong>原文</strong>
                     <pre style={{ whiteSpace: 'pre-wrap', margin: '4px 0' }}>{q.sourceLines.map((line) => `${line}  ${sourceLines[line - 1] ?? ''}`).join('\n')}</pre>
@@ -322,7 +394,18 @@ export function AiAssistantModal(p: Props) {
                     <div>答案：{q.answer || '未识别'}</div>
                     {q.notes && <div>备注：{q.notes}</div>}
                   </div>
-                </div>
+                </div>;
+              const id = q.sourceLines[0];
+              return <div className="field ai-result-card" key={id}>
+                <label>
+                  <input type="checkbox" disabled={busy || missing} checked={picked.includes(id)}
+                    onChange={(e) => { setPicked((prev) => e.target.checked ? [...prev, id] : prev.filter((x) => x !== id)); }} />
+                  <strong>{i + 1}. {q.type === null ? '待确认题型' : QUESTION_TYPE_LABELS[q.type]}</strong>
+                </label>
+                {sources && <div className="txt-result-stem">{q.content || "题干未识别"}</div>}
+                {missing && <div className="inline-alert warn">待补：{q.missingFields.map((f) => fields[f] ?? f).join('、') || '题型'}。{sources ? "补全后可以重新上传。" : "在上方补齐后，再点「重新处理」。"}</div>}
+                {dup[i] && <div className="inline-alert warn">可能重复（{Math.round(dup[i].similarity * 100)}%）：{dup[i].targetPreview}。核对后仍可勾选。</div>}
+                {sources ? <details><summary>核对原文和答案</summary>{compare}</details> : compare}
               </div>;
             })}
           </section>}
@@ -377,13 +460,20 @@ export function AiAssistantModal(p: Props) {
           </section>}
         </div>
         {!p.localPreview && <div className="ai-surface-actions">
-          <button type="button" className={`btn ${result ? '' : 'btn-primary'}`} onClick={() => void run()}
+          {sources ? <>
+            {busy && !fileReady ? <button type="button" className="btn" disabled={pausing} onClick={() => { queue.current.stop = true; setPausing(true); }}>{pausing ? '当前请求结束后暂停…' : '暂停整理'}</button> :
+              pendingBatches.length > 0 ? <button type="button" className="btn btn-primary" disabled={!canCall || fileTooLarge}
+                onClick={() => void organizeFile(pendingBatches)}>{started ? '继续整理' : '整理整份'}</button> :
+              failedBatches.length > 1 && <button type="button" className="btn" disabled={!canCall}
+                onClick={() => void organizeFile(failedBatches.map(b=>b.index))}>重试失败部分</button>}
+          </> : <>          <button type="button" className={`btn ${result ? '' : 'btn-primary'}`} onClick={() => void run()}
             disabled={busy || !canCall || batchTooLarge || (task === 'format_convert' ? !source.trim() || oversizedSource : !chosen.length) ||
               (task === 'assess_difficulty' && (!audience.trim() || Boolean(referenceError)))}>
-            {busy ? '处理中…' : result ? '重新处理' : task === 'format_convert' ? (p.uploadedBatch ? 'AI 整理本批' : '整理题目') : task === 'review' ? '开始审阅' : '评估难度'}
+            {busy ? '处理中…' : result ? '重新处理' : task === 'format_convert' ? '整理题目' : task === 'review' ? '开始审阅' : '评估难度'}
           </button>
+</>}
           {task === 'format_convert' && result?.task === 'format_convert' &&
-            <button type="button" className="btn btn-primary" disabled={busy || !picked.length}
+            <button type="button" className="btn btn-primary" disabled={busy || !picked.length || requiresUnmappedReview || Boolean(sources && !fileReady)}
               onClick={() => void importDrafts()}>存成草稿（{picked.length}）</button>}
         </div>}
       </div>

@@ -128,9 +128,9 @@ export function App() {
     | { kind: 'ai'; task: Exclude<AiTaskType, 'suggest_distractors' | 'suggest_clues' | 'polish_stem' | 'review_and_polish'>; single?: boolean }
   >(null);
   const [importSource, setImportSource] = useState('');
-  const [txtUpload, setTxtUpload] = useState<{ revision: number; filename: string; index: number; batches: string[]; saved: number[] } | null>(null);
+  const [txtUpload, setTxtUpload] = useState<{ revision: number; filename: string; batches: string[] } | null>(null);
   const txtRevision = useRef(0);
-  const sourceDraft = txtUpload?.batches[txtUpload.index] ?? importSource;
+  const sourceDraft = txtUpload?.batches.join('') ?? importSource;
   const [importMode, setImportMode] = useState<'file' | 'text'>('file');
   const [localImportBusy, setLocalImportBusy] = useState(false);
   const [batchIds, setBatchIds] = useState<string[]>([]);
@@ -553,36 +553,21 @@ export function App() {
     setModal({ kind:'import' });
   }
   function organizeUploadedTxt(filename: string, text: string) {
-    setTxtUpload({ revision: ++txtRevision.current, filename, index: 0, batches: batchUploadedQuizText(text), saved: [] });
+    setTxtUpload({ revision: ++txtRevision.current, filename, batches: batchUploadedQuizText(text) });
     setImportMode('text');
   }
-  function selectTxtBatch(index: number) {
-    setTxtUpload(current => current && index >= 0 && index < current.batches.length ? { ...current, index } : current);
-  }
-  function editImportSource(text: string) {
-    if (txtUpload) setTxtUpload(current => current ? { ...current, batches: current.batches.map((batch, i) => i === current.index ? text : batch) } : current);
-    else setImportSource(text);
-  }
   function finishAiImport() {
-    if (!txtUpload) { returnToLibrary(); return; }
-    const saved = [...new Set([...txtUpload.saved, txtUpload.index])];
-    const next = txtUpload.batches.findIndex((_, i) => i > txtUpload.index && !saved.includes(i));
-    const pending = next >= 0 ? next : txtUpload.batches.findIndex((_, i) => !saved.includes(i));
-    if (pending >= 0) {
-      setTxtUpload({ ...txtUpload, index: pending, saved });
-    } else {
-      setTxtUpload(null);
-      returnToLibrary();
-    }
+    setTxtUpload(null);
+    returnToLibrary();
   }
   const aiSurface = mode || pasteImport ? (
         <AiAssistantModal
-          key={single ? `${selectedQuestion?.uid}:${mode?.task}` : pasteImport ? (txtUpload ? `import-file-${txtUpload.revision}-${txtUpload.index}` : 'import-paste') : 'batch-' + mode?.task}
+          key={single ? `${selectedQuestion?.uid}:${mode?.task}` : pasteImport ? (txtUpload ? `import-file-${txtUpload.revision}` : 'import-paste') : 'batch-' + mode?.task}
           initialTask={mode?.task ?? 'format_convert'}
           scope={pasteImport ? 'paste' : single ? undefined : 'batch'}
           initialSource={pasteImport ? sourceDraft : undefined}
-          onSourceChange={pasteImport ? editImportSource : undefined}
-          uploadedBatch={pasteImport && txtUpload ? { filename:txtUpload.filename, index:txtUpload.index, total:txtUpload.batches.length, saved:txtUpload.saved, onSelect: selectTxtBatch } : undefined}
+          onSourceChange={pasteImport && !txtUpload ? setImportSource : undefined}
+          uploadedFile={pasteImport && txtUpload ? txtUpload : undefined}
           localPreview={pasteImport && localPasteQs.length > 0 ? <section className="bank-local-preview" aria-label="本地导入预览">
             <h2>核对旧版标准文本</h2>
             <p>本机识别 {localPasteQs.length} 道题，存入时保留原题型和难度，不发送给 AI。</p>
@@ -677,7 +662,7 @@ export function App() {
 
       {pasteImport ? <section className="bank-import-pane" aria-label="导入题目">
         <header className="bank-import-head">
-          <div><h1>导入题目</h1><p>{importMode==='file' ? '核对文件内容后再存入题库' : (txtUpload ? '核对每批结果，再存成草稿' : '粘贴已写好的题，核对后再存入')}</p></div>
+          <div><h1>导入题目</h1><p>{importMode==='file' ? '核对文件内容后再存入题库' : (txtUpload ? '整理整份文件，统一核对后存入' : '粘贴已写好的题，核对后再存入')}</p></div>
           <div className="bank-source-switch" role="group" aria-label="题目来源">
             <button type="button" className={`btn${importMode==='file'?' btn-primary':''}`} aria-pressed={importMode==='file'} onClick={()=>setImportMode('file')}>上传文件</button>
             <button type="button" className={`btn${importMode==='text'?' btn-primary':''}`} aria-pressed={importMode==='text'} onClick={()=>setImportMode('text')}>{txtUpload ? '整理文本' : '粘贴文本'}</button>
