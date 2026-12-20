@@ -1,4 +1,5 @@
 import { QUESTION_LEVEL_LABELS, QUESTION_TYPE_LABELS } from '../shared/constants.js';
+import { batchUploadedQuizText } from '../shared/txt-intake.js';
 import { parseLegacyTxt } from '../shared/legacy-txt.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
@@ -123,10 +124,13 @@ export function App() {
     | null
     | { kind: 'export' }
     | { kind: 'import' }
-    | { kind: 'settings' }
+    | { kind: 'settings'; returnToImport?: boolean }
     | { kind: 'ai'; task: Exclude<AiTaskType, 'suggest_distractors' | 'suggest_clues' | 'polish_stem' | 'review_and_polish'>; single?: boolean }
   >(null);
   const [importSource, setImportSource] = useState('');
+  const [txtUpload, setTxtUpload] = useState<{ revision: number; filename: string; index: number; batches: string[]; saved: number[] } | null>(null);
+  const txtRevision = useRef(0);
+  const sourceDraft = txtUpload?.batches[txtUpload.index] ?? importSource;
   const [importMode, setImportMode] = useState<'file' | 'text'>('file');
   const [localImportBusy, setLocalImportBusy] = useState(false);
   const [batchIds, setBatchIds] = useState<string[]>([]);
@@ -145,10 +149,10 @@ export function App() {
   }, []);
 
   const localPasteQs = useMemo(() => {
-    if (importSource.length > 1_000_000 || !/^\s*[123]\s+[012]\s*$/m.test(importSource)) return [];
-    const parsed = parseLegacyTxt(importSource, nickname);
+    if (txtUpload || sourceDraft.length > 1_000_000 || !/^\s*[123]\s+[012]\s*$/m.test(sourceDraft)) return [];
+    const parsed = parseLegacyTxt(sourceDraft, nickname);
     return parsed.errors.length ? [] : parsed.questions;
-  }, [importSource, nickname]);
+  }, [sourceDraft, nickname, txtUpload]);
 
   // 启动加载 IndexedDB 与服务端公开配置
   useEffect(() => {
@@ -545,16 +549,40 @@ export function App() {
     requestAnimationFrame(() => document.querySelector<HTMLElement>('.question-list')?.focus());
   }
   function openImport() {
-    setImportMode(importSource ? 'text' : 'file');
+    setImportMode(txtUpload || importSource ? 'text' : 'file');
     setModal({ kind:'import' });
+  }
+  function organizeUploadedTxt(filename: string, text: string) {
+    setTxtUpload({ revision: ++txtRevision.current, filename, index: 0, batches: batchUploadedQuizText(text), saved: [] });
+    setImportMode('text');
+  }
+  function selectTxtBatch(index: number) {
+    setTxtUpload(current => current && index >= 0 && index < current.batches.length ? { ...current, index } : current);
+  }
+  function editImportSource(text: string) {
+    if (txtUpload) setTxtUpload(current => current ? { ...current, batches: current.batches.map((batch, i) => i === current.index ? text : batch) } : current);
+    else setImportSource(text);
+  }
+  function finishAiImport() {
+    if (!txtUpload) { returnToLibrary(); return; }
+    const saved = [...new Set([...txtUpload.saved, txtUpload.index])];
+    const next = txtUpload.batches.findIndex((_, i) => i > txtUpload.index && !saved.includes(i));
+    const pending = next >= 0 ? next : txtUpload.batches.findIndex((_, i) => !saved.includes(i));
+    if (pending >= 0) {
+      setTxtUpload({ ...txtUpload, index: pending, saved });
+    } else {
+      setTxtUpload(null);
+      returnToLibrary();
+    }
   }
   const aiSurface = mode || pasteImport ? (
         <AiAssistantModal
-          key={single ? `${selectedQuestion?.uid}:${mode?.task}` : pasteImport ? 'import-paste' : 'batch-' + mode?.task}
+          key={single ? `${selectedQuestion?.uid}:${mode?.task}` : pasteImport ? (txtUpload ? `import-file-${txtUpload.revision}-${txtUpload.index}` : 'import-paste') : 'batch-' + mode?.task}
           initialTask={mode?.task ?? 'format_convert'}
           scope={pasteImport ? 'paste' : single ? undefined : 'batch'}
-          initialSource={pasteImport ? importSource : undefined}
-          onSourceChange={pasteImport ? setImportSource : undefined}
+          initialSource={pasteImport ? sourceDraft : undefined}
+          onSourceChange={pasteImport ? editImportSource : undefined}
+          uploadedBatch={pasteImport && txtUpload ? { filename:txtUpload.filename, index:txtUpload.index, total:txtUpload.batches.length, saved:txtUpload.saved, onSelect: selectTxtBatch } : undefined}
           localPreview={pasteImport && localPasteQs.length > 0 ? <section className="bank-local-preview" aria-label="本地导入预览">
             <h2>核对旧版标准文本</h2>
             <p>本机识别 {localPasteQs.length} 道题，存入时保留原题型和难度，不发送给 AI。</p>
@@ -605,8 +633,8 @@ export function App() {
             if (!single) setModal(null);
             requestAnimationFrame(() => document.getElementById(`q-${field}`)?.focus());
           }}
-          onOpenSettings={() => setModal({ kind: 'settings' })}
-          onClose={single ? () => setModal(null) : returnToLibrary}
+          onOpenSettings={() => setModal({ kind: 'settings', returnToImport: pasteImport })}
+          onClose={single ? () => setModal(null) : pasteImport ? finishAiImport : returnToLibrary}
           onError={(msg) => notify(msg, true)}
         />
   ) : null;
@@ -629,7 +657,7 @@ export function App() {
             type="button"
             className="btn btn-sm btn-ghost topbar-author"
             title="点击修改出题人昵称"
-            onClick={() => setModal({ kind: 'settings' })}
+            onClick={() => setModal({ kind: 'settings', returnToImport: pasteImport })}
           >
             <span>出题人：{nickname || '匿名'}</span>
           </button>
@@ -640,7 +668,7 @@ export function App() {
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4.5 5.5h5.2c1.3 0 2.3.8 2.3 2v12c0-1.2-1-2-2.3-2H4.5zM19.5 5.5h-5.2c-1.3 0-2.3.8-2.3 2v12c0-1.2 1-2 2.3-2h5.2z"/></svg>
             题库
           </button>
-          <button type="button" className="btn bank-settings-link" aria-label="设置" onClick={() => setModal({ kind: 'settings' })}>
+          <button type="button" className="btn bank-settings-link" aria-label="设置" onClick={() => setModal({ kind: 'settings', returnToImport: pasteImport })}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/><path d="M8 5v4m7 1v4m-5 1v4" strokeWidth="2.5"/></svg>
             <span>设置</span>
           </button>
@@ -649,14 +677,14 @@ export function App() {
 
       {pasteImport ? <section className="bank-import-pane" aria-label="导入题目">
         <header className="bank-import-head">
-          <div><h1>导入题目</h1><p>{importMode==='file' ? '核对文件内容后再存入题库' : '粘贴已写好的题，核对后再存入'}</p></div>
+          <div><h1>导入题目</h1><p>{importMode==='file' ? '核对文件内容后再存入题库' : (txtUpload ? '核对每批结果，再存成草稿' : '粘贴已写好的题，核对后再存入')}</p></div>
           <div className="bank-source-switch" role="group" aria-label="题目来源">
             <button type="button" className={`btn${importMode==='file'?' btn-primary':''}`} aria-pressed={importMode==='file'} onClick={()=>setImportMode('file')}>上传文件</button>
-            <button type="button" className={`btn${importMode==='text'?' btn-primary':''}`} aria-pressed={importMode==='text'} onClick={()=>setImportMode('text')}>粘贴文本</button>
+            <button type="button" className={`btn${importMode==='text'?' btn-primary':''}`} aria-pressed={importMode==='text'} onClick={()=>setImportMode('text')}>{txtUpload ? '整理文本' : '粘贴文本'}</button>
           </div>
         </header>
         <div hidden={importMode!=='file'}>
-          <ImportModal inline existingUids={new Set(questions.map((q)=>q.uid))} defaultAuthor={nickname} onApplyImport={handleApplyImport}
+          <ImportModal inline onOrganizeTxt={organizeUploadedTxt} existingUids={new Set(questions.map((q)=>q.uid))} defaultAuthor={nickname} onApplyImport={handleApplyImport}
             onClose={returnToLibrary} onError={(msg)=>notify(msg,true)} />
         </div>
         <div hidden={importMode!=='text'}>
@@ -775,7 +803,7 @@ export function App() {
           onSaveAccessCode={saveAccessCode}
           onSaveClientAi={saveClientAi}
           onCleanupUnusedMedia={handleCleanupUnusedMedia}
-          onClose={() => setModal(null)}
+          onClose={() => setModal(modal.returnToImport ? {kind:'import'} : null)}
           onNotify={(msg) => notify(msg)}
         />
       )}

@@ -2,6 +2,7 @@ import { emptyDifficultyReference, loadDifficultyReference, referenceIssue, save
 import '../styles/difficulty-reference.css';
 import { inspectQuestion } from './local-question-check.js';
 import { useMemo, useState, type ReactNode } from 'react';
+import { canSendQuizText } from '../../shared/txt-intake.js';
 import { QUESTION_LEVEL_LABELS, QUESTION_TYPE_LABELS } from '../../shared/constants.js';
 import { findDuplicatesForCandidate } from '../../shared/dedup.js';
 import type { AiGenerateResult, AiTaskType, ClientAiConfig, PublicServerConfig, QuestionRecord } from '../../shared/types.js';
@@ -15,6 +16,7 @@ interface Props {
   initialSource?: string;
   onSourceChange?: (source:string)=>void;
   localPreview?: ReactNode;
+  uploadedBatch?: { filename: string; index: number; total: number; saved: readonly number[]; onSelect: (index: number) => void };
   placement: 'editor' | 'workspace';
   currentQuestion: QuestionRecord | null;
   allQuestions: readonly QuestionRecord[];
@@ -34,7 +36,6 @@ const labels = { format_convert: '粘贴转格式', review: '审阅题目', asse
 const severityNames = { error: '错误', warning: '警告', suggestion: '建议' };
 const fields: Record<string, string> = { content: '题干', answer: '答案', options: '选项', info: '线索', notes: '备注', type: '题型' };
 const batchLimit = 20;
-const sourceLimit = 16_000;
 function tuple(x: string[]): [string, string, string, string] {
   return [x[0] ?? '', x[1] ?? '', x[2] ?? '', x[3] ?? ''];
 }
@@ -99,7 +100,7 @@ export function AiAssistantModal(p: Props) {
     ? result.candidates.flatMap((q,i)=>q.type!==null && !q.missingFields.length ? [i] : [])
     : [];
   const sourceLines = source.split(/\r\n|\n|\r/);
-  const oversizedSource = sourceLines.length > 400 || new TextEncoder().encode(source).length > sourceLimit;
+  const oversizedSource = !canSendQuizText(source);
   const byResultId = (id: string) => sent[Number(id) - 1];
   const dup = useMemo(() => {
     if (result?.task !== 'format_convert') return [];
@@ -204,8 +205,20 @@ export function AiAssistantModal(p: Props) {
           </ol>}
           {task === 'format_convert' ? (
             <div className="field">
-              <div className="field-head"><label className="field-label" htmlFor="ai-source-text">粘贴题目原文</label></div>
-              {oversizedSource && !p.localPreview && <span role="alert">原文超过 400 行或 16 KB，请分批整理；标准 TXT 也可以直接上传。</span>}
+              <div className="field-head"><label className="field-label" htmlFor="ai-source-text">{p.uploadedBatch ? '文件原文' : '粘贴题目原文'}</label></div>
+              {p.uploadedBatch && <div className="txt-batch-bar">
+                <span>{p.uploadedBatch.filename}</span>
+                {p.uploadedBatch.total > 1 && <label>
+                  <span>整理批次</span>
+                  <select className="input" aria-label="整理批次" value={p.uploadedBatch.index} disabled={busy}
+                    onChange={e => p.uploadedBatch?.onSelect(Number(e.target.value))}>
+                    {Array.from({length:p.uploadedBatch.total}, (_, i) => <option key={i} value={i}>
+                      第 {i+1} / {p.uploadedBatch?.total} 批{p.uploadedBatch?.saved.includes(i) ? ' · 已保存' : ''}
+                    </option>)}
+                  </select>
+                </label>}
+              </div>}
+              {oversizedSource && !p.localPreview && <span role="alert">这一段超过 400 行或 16 KB，不能发送。请按完整题目拆成小段再整理；没有截断原文。</span>}
               <textarea id="ai-source-text" className="textarea" rows={7} disabled={busy} value={source}
                 placeholder="保留原编号、选项和明确标注的答案。AI 不会补写缺失内容。"
                 onChange={(e) => { updateSource(e.target.value); resetResult(); }} />
@@ -367,7 +380,7 @@ export function AiAssistantModal(p: Props) {
           <button type="button" className={`btn ${result ? '' : 'btn-primary'}`} onClick={() => void run()}
             disabled={busy || !canCall || batchTooLarge || (task === 'format_convert' ? !source.trim() || oversizedSource : !chosen.length) ||
               (task === 'assess_difficulty' && (!audience.trim() || Boolean(referenceError)))}>
-            {busy ? '处理中…' : result ? '重新处理' : task === 'format_convert' ? '整理题目' : task === 'review' ? '开始审阅' : '评估难度'}
+            {busy ? '处理中…' : result ? '重新处理' : task === 'format_convert' ? (p.uploadedBatch ? 'AI 整理本批' : '整理题目') : task === 'review' ? '开始审阅' : '评估难度'}
           </button>
           {task === 'format_convert' && result?.task === 'format_convert' &&
             <button type="button" className="btn btn-primary" disabled={busy || !picked.length}

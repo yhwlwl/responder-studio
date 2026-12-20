@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { decodeQuizTxt, QUIZ_TXT_MAX_BYTES } from '../../shared/txt-intake.js';
 import { parseLegacyTxt, type LegacyTxtError } from '../../shared/legacy-txt.js';
 import type { QuestionRecord, StoredMediaRecord } from '../../shared/types.js';
 import { generateUuidV4 } from '../../shared/uuid.js';
@@ -17,6 +18,7 @@ interface ImportModalProps {
     summaryLabel: string,
   ) => Promise<void>;
   onClose: () => void;
+  onOrganizeTxt?: (filename: string, text: string) => void;
   inline?: boolean;
   onError: (msg: string) => void;
 }
@@ -26,6 +28,7 @@ export function ImportModal({
   defaultAuthor,
   onApplyImport,
   onClose,
+  onOrganizeTxt,
   inline = false,
   onError,
 }: ImportModalProps) {
@@ -53,6 +56,7 @@ export function ImportModal({
   const [confirmReplace, setConfirmReplace] = useState(false);
 
   async function handleFile(file: File) {
+    if (busy) return;
     setConfirmReplace(false);
     setBusy(true);
     setParsedZip(null);
@@ -60,7 +64,7 @@ export function ImportModal({
     setProgress('正在识别文件类型…');
 
     try {
-      const lower = file.name.toLowerCase();
+      const lower = file.name.trim().toLowerCase();
       if (lower.endsWith('.zip')) {
         const res = await importBankFromZip(file, {
           onProgress: (_cur, _tot, stage) => setProgress(stage),
@@ -74,16 +78,21 @@ export function ImportModal({
           conflictCount,
         });
         setStrategy(conflictCount > 0 ? 'keep_local' : 'overwrite');
-      } else if (lower.endsWith('.txt')) {
-        const text = await file.text();
+      } else if (lower.endsWith('.txt') || (!lower.includes('.') && file.type === 'text/plain')) {
+        if (file.size > QUIZ_TXT_MAX_BYTES) throw new Error('TXT 超过 1 MB，请拆成几个文件后再上传。');
+        const text = decodeQuizTxt(await file.arrayBuffer());
         const res = parseLegacyTxt(text, defaultAuthor);
+        if (res.errors.length && onOrganizeTxt) {
+          onOrganizeTxt(file.name, text);
+          return;
+        }
         setParsedTxt({
           filename: file.name,
           questions: res.questions,
           errors: res.errors,
         });
       } else {
-        throw new Error('仅支持导入 Responder .zip 题库包或旧版纯文本 .txt 题库。');
+        throw new Error('请选择 Responder ZIP 题包或纯文本 TXT 文件。');
       }
     } catch (err) {
       onError(err instanceof Error ? err.message : '导入解析失败。');
@@ -170,7 +179,7 @@ export function ImportModal({
             <input
               ref={inputRef}
               type="file"
-              accept=".zip,.txt"
+              accept=".zip,.txt,text/plain"
               hidden
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -178,9 +187,9 @@ export function ImportModal({
                 if (f) void handleFile(f);
               }}
             />
-            <div style={{ fontWeight: 600 }}>将 Responder .zip 题库包或旧版 .txt 文件拖到此处</div>
+            <div style={{ fontWeight: 600 }}>上传 ZIP 题库或 TXT 文本</div>
             <div className="field-hint">
-              重新打开 .zip 会保留原 UID 以便汇总端识别修订冲突；导入前自动执行 zip slip、符号链接、魔数、SHA-256 与 CRC-32 校验。
+              标准题库在本地导入；普通 TXT 可先整理再存入。
             </div>
             <button
               type="button"
