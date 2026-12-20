@@ -229,17 +229,17 @@ export function Sidebar({
                 className={`q-item ${q.status}${(batchMode ? batchIds.includes(q.uid) : q.uid === selectedUid) ? ' selected' : ''}`}
                 onClick={() => onSelect(q.uid)}
               >
-                <div className="q-item-head">
-                  <div className="q-item-badges">{recentIds.includes(q.uid) && <span className="bank-new-badge">刚导入</span>}
+                <span className="q-item-title"><RichMath text={preview} compact /></span>
+                <span className="q-item-head">
+                  <span className="q-item-badges">{recentIds.includes(q.uid) && <span className="bank-new-badge">刚导入</span>}
                     <span className={`badge ${q.status}`}>{q.status === 'ready' ? '就绪' : '草稿'}</span>
                     <span className="badge">{QUESTION_TYPE_LABELS[q.type]}</span>
                     <span className="badge">{QUESTION_LEVEL_LABELS[q.level]}</span>
                     {hasImg && <span className="badge media">图</span>}
                     {hasAudio && <span className="badge media">音</span>}
                     {hasErr && <span className="badge error">待修</span>}
-                  </div>
-                </div>
-                <div className="q-item-title"><RichMath text={preview} compact /></div>
+                  </span>
+                </span>
               </button>
             );
           })
