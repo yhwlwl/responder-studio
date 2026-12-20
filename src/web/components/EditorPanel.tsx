@@ -662,7 +662,7 @@ function ContextReviewPanel({question, request, getCurrent, onApply}:{
       <button type="button" className="studio-review-trigger" disabled={busy} onClick={()=>void run()}
         aria-expanded={open} aria-describedby={open?undefined:'review-scope-'+question.uid}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M13 20H5V4h12v6M8 8h6M8 12h3m3 4 2 2 4-5"/></svg>
-        {busy?'审阅中…':open?'重新审阅':'AI 审阅'}
+        {busy?'审阅中…':open?'重新审阅':'AI 审阅与润色'}
       </button>
       {!open&&<span className="studio-scope" id={'review-scope-'+question.uid}>仅发送本题文字</span>}
       {open&&<button type="button" className="studio-link" onClick={()=>setOpen(false)}>收起</button>}
@@ -683,7 +683,7 @@ function ContextReviewPanel({question, request, getCurrent, onApply}:{
         {polish?.flags.map((f,i)=><div key={'flag'+i} className="field">
           <span>{f.message}</span><blockquote className="ai-evidence">{f.evidence}</blockquote>
         </div>)}
-        {!findings&&!hasDiff&&<p>这次没有给出可应用的修改。</p>}
+        {!hasDiff&&<p className="ai-small">{findings ? "本次只有审阅提示，没有可直接替换的题干。" : "这次没有给出可应用的修改。"}</p>}
         {hasDiff&&polish&&<>
           <StemDiff original={question.content} suggested={polish.text}/>
           <button type="button" className="btn btn-sm btn-primary studio-apply" disabled={busy} onClick={()=>void apply()}>确认替换题干</button>

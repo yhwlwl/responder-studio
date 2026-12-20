@@ -36,7 +36,7 @@ export function diffStem(before: string, after: string): Part[] {
 export function StemDiff({original,suggested}:{original:string;suggested:string}) {
   const parts=useMemo(()=>diffStem(original,suggested),[original,suggested]);
   return <section className="stem-diff" aria-label="题干改动对照">
-    <div className="studio-diff-head"><h3>措辞建议</h3><span><del>删去</del> <ins>新增</ins></span></div>
+    <div className="studio-diff-head"><h3>润色对照</h3><span><del>删去</del> <ins>新增</ins></span></div>
     <div className="stem-diff-text">{parts.map(({kind,text},i)=>kind==='remove' ?
       <del key={i} aria-label={'删除：'+text}>{text}</del> :
       kind==='add' ? <ins key={i} aria-label={'新增：'+text}>{text}</ins> : <span key={i}>{text}</span>)}</div>

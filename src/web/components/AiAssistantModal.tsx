@@ -328,6 +328,7 @@ export function AiAssistantModal(p: Props) {
               </fieldset>
               {task === 'assess_difficulty' && <>
                 <div className="reference-wrap">
+                <p className="ai-small">按参赛组别和作答条件估计；偏门常识不默认判易。</p>
                 <details className="difficulty-reference" open={referenceOpen}
                   onToggle={e => setReferenceOpen(e.currentTarget.open)}>
                   <summary>{referenceOpen ? '评估标准' : `评估标准：${audience.trim() || '尚未填写'}${nAnchors ? ' · ' + nAnchors + ' 道参考题' : ''}`}</summary>
