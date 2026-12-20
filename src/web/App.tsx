@@ -1,3 +1,4 @@
+import { loadHostedAiPreference, saveHostedAiPreference } from './api/hosted-ai-preferences.js';
 import { QUESTION_LEVEL_LABELS, QUESTION_TYPE_LABELS } from '../shared/constants.js';
 import { planStructuredTxt, type StructuredTxtPart } from '../shared/structured-txt.js';
 import { parseLegacyTxt } from '../shared/legacy-txt.js';
@@ -47,7 +48,6 @@ import { formatBytes, type IngestedMediaOutcome } from './media/media-utils.js';
 const LS_NICKNAME = 'responder_studio_nickname';
 const LS_ACCESS_CODE = 'responder_studio_access_code';
 const LS_CLIENT_AI = 'responder_studio_client_ai';
-const LS_HOSTED_AI_PREFS = 'responder_studio_hosted_ai_preferences';
 
 interface ToastItem {
   id: number;
@@ -57,14 +57,14 @@ interface ToastItem {
 
 function loadClientAiFromStorage(): ClientAiConfig | null {
   try {
-    const raw = localStorage.getItem(HOSTED_DIRECT_BUILD ? LS_HOSTED_AI_PREFS : LS_CLIENT_AI);
+    const raw = localStorage.getItem(LS_CLIENT_AI);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<ClientAiConfig>;
     if (typeof parsed.endpoint === 'string' && typeof parsed.model === 'string') {
       return {
         endpoint: parsed.endpoint,
         model: parsed.model,
-        apiKey: !HOSTED_DIRECT_BUILD && typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
+        apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey : '',
       };
     }
   } catch {
@@ -97,9 +97,10 @@ export function App() {
 
   const [nickname, setNickname] = useState(() => localStorage.getItem(LS_NICKNAME) || '');
   const [accessCode, setAccessCode] = useState(() => localStorage.getItem(LS_ACCESS_CODE) || '');
-  const [clientAiConfig, setClientAiConfig] = useState<ClientAiConfig | null>(
-    loadClientAiFromStorage,
-  );
+  const [aiPreference, setAiPreference] = useState(() => HOSTED_DIRECT_BUILD
+    ? loadHostedAiPreference()
+    : {config:loadClientAiFromStorage(),rememberKey:false});
+  const {config:clientAiConfig,rememberKey:rememberHostedKey} = aiPreference;
 
   const [questions, setQuestions] = useState<QuestionRecord[]>([]);
   const [mediaMetas, setMediaMetas] = useState<Map<string, StoredMediaMeta>>(new Map());
@@ -329,13 +330,13 @@ export function App() {
     else localStorage.removeItem(LS_ACCESS_CODE);
   }
 
-  function saveClientAi(cfg: ClientAiConfig | null) {
-    setClientAiConfig(cfg);
+  function saveClientAi(cfg: ClientAiConfig | null, rememberKey = false) {
     if (HOSTED_DIRECT_BUILD) {
-      if (cfg) localStorage.setItem(LS_HOSTED_AI_PREFS, JSON.stringify({ endpoint: cfg.endpoint, model: cfg.model }));
-      else localStorage.removeItem(LS_HOSTED_AI_PREFS);
-      return;
+      const saved = saveHostedAiPreference(cfg, rememberKey);
+      setAiPreference({config:cfg,rememberKey:Boolean(saved && rememberKey && cfg?.apiKey)});
+      return saved;
     }
+    setAiPreference({config:cfg,rememberKey:false});
     if (cfg) localStorage.setItem(LS_CLIENT_AI, JSON.stringify(cfg));
     else localStorage.removeItem(LS_CLIENT_AI);
   }
@@ -782,6 +783,7 @@ export function App() {
           nickname={nickname}
           accessCode={accessCode}
           clientAiConfig={clientAiConfig}
+          rememberHostedKey={rememberHostedKey}
           serverConfig={serverConfig}
           mediaCount={mediaMetas.size}
           onSaveNickname={saveNickname}

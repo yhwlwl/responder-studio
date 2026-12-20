@@ -6,11 +6,12 @@ interface SettingsModalProps {
   nickname: string;
   accessCode: string;
   clientAiConfig: ClientAiConfig | null;
+  rememberHostedKey: boolean;
   serverConfig: PublicServerConfig;
   mediaCount: number;
   onSaveNickname: (name: string) => void;
   onSaveAccessCode: (code: string) => void;
-  onSaveClientAi: (cfg: ClientAiConfig | null) => void;
+  onSaveClientAi: (cfg: ClientAiConfig | null, rememberKey?: boolean) => boolean | void;
   onCleanupUnusedMedia: () => Promise<number>;
   onClose: () => void;
   onNotify: (msg: string) => void;
@@ -20,6 +21,7 @@ export function SettingsModal({
   nickname,
   accessCode,
   clientAiConfig,
+  rememberHostedKey,
   serverConfig,
   mediaCount,
   onSaveNickname,
@@ -34,6 +36,7 @@ export function SettingsModal({
   const [endpoint, setEndpoint] = useState(clientAiConfig?.endpoint ?? '');
   const [model, setModel] = useState(clientAiConfig?.model ?? '');
   const [apiKey, setApiKey] = useState(clientAiConfig?.apiKey ?? '');
+  const [rememberKey, setRememberKey] = useState(rememberHostedKey);
   const [aiError, setAiError] = useState('');
   const [cleaning, setCleaning] = useState(false);
 
@@ -44,7 +47,7 @@ export function SettingsModal({
       try {
         if (!endpoint.trim() || !model.trim()) throw new Error('请同时填写 AI 服务接口及模型。');
         resolveHostedAiEndpoint(endpoint);
-        if (apiKey.trim() && !/^[\x21-\x7e]+$/.test(apiKey.trim())) {
+        if (apiKey.trim() && !/^[\x21-\x7e]{1,4096}$/.test(apiKey.trim())) {
           throw new Error('API Key 格式无效，请检查是否夹有空格或换行。');
         }
       } catch (error) {
@@ -54,20 +57,15 @@ export function SettingsModal({
     }
     onSaveNickname(nameDraft.trim());
     onSaveAccessCode(codeDraft.trim());
-    if (allowByok) {
-      if (endpoint.trim() && model.trim()) {
-        onSaveClientAi({
-          endpoint: endpoint.trim(),
-          model: model.trim(),
-          apiKey: apiKey.trim(),
-        });
-      } else {
-        onSaveClientAi(null);
-      }
-    }
-    onNotify(HOSTED_DIRECT_BUILD && apiKey.trim()
-      ? '接口和模型已保存；API Key 仅在当前页面有效。'
-      : '设置已保存在本地浏览器。');
+    const cfg = endpoint.trim() && model.trim() ? {
+      endpoint:endpoint.trim(), model:model.trim(), apiKey:apiKey.trim(),
+    } : null;
+    const saved = allowByok ? onSaveClientAi(cfg, HOSTED_DIRECT_BUILD && rememberKey) : undefined;
+    onNotify(saved === false
+      ? '浏览器未保存 AI 设置；本次页面仍可使用。'
+      : HOSTED_DIRECT_BUILD && cfg?.apiKey
+        ? rememberKey ? 'Key 已保存在此浏览器。' : '接口和模型已保存；Key 仅在当前页面有效。'
+        : '设置已保存在本地浏览器。');
     onClose();
   }
 
@@ -116,7 +114,7 @@ export function SettingsModal({
               {HOSTED_DIRECT_BUILD ? (
                 <>
                   每位出题人使用自己的 API Key，本站不提供共享密钥。仅在主动使用 AI 时，浏览器将请求内容和 API Key 直接发送给下方服务，不经过本站。
-                  接口和模型记在本机；Key 只留在当前页面，刷新或关闭后需重新填写。
+                  接口和模型记在本机。你可以选择记住 Key；不勾选时，Key 只在当前页面有效。
                 </>
               ) : (<>
               {serverConfig.aiEnabled
@@ -155,13 +153,19 @@ export function SettingsModal({
                   type="password"
                   aria-label="AI API Key"
                   autoComplete={HOSTED_DIRECT_BUILD ? 'off' : undefined}
-                  placeholder={HOSTED_DIRECT_BUILD ? '自己的 API Key（不保存）' : 'API Key（可选，如无鉴权接口可留空）'}
+                  placeholder={HOSTED_DIRECT_BUILD ? '自己的 API Key' : 'API Key（可选，如无鉴权接口可留空）'}
                   value={apiKey}
                   onChange={(e) => { setApiKey(e.target.value); setAiError(''); }}
                 />
+                {HOSTED_DIRECT_BUILD && (
+                  <label style={{ display:'flex', alignItems:'center', gap:8, minHeight:36 }}>
+                    <input type="checkbox" checked={rememberKey} onChange={e => setRememberKey(e.target.checked)} />
+                    <span>在此浏览器记住 Key</span>
+                  </label>
+                )}
                 <div className="field-hint">
                   {HOSTED_DIRECT_BUILD
-                    ? '仅使用你信任、支持浏览器跨域请求（CORS）的 HTTPS 服务。不要把保密赛题发送给外部服务。'
+                    ? '只在自己的设备上记住 Key；取消勾选并保存即可清除。请使用支持浏览器跨域请求的可信 HTTPS 接口，不要发送保密赛题。'
                     : '注意：服务端代理模式强制拦截内网/回环/云元数据地址，且默认仅允许 https://。'}
                 </div>
                 {aiError && <div role="alert" className="field-hint">{aiError}</div>}
