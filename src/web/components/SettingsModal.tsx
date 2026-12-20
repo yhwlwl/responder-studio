@@ -115,7 +115,7 @@ export function SettingsModal({
             <div className="field-hint">
               {HOSTED_DIRECT_BUILD ? (
                 <>
-                  每位出题人使用自己的 API Key，本站不提供共享密钥。仅在主动点击生成时，浏览器将请求内容和 API Key 直接发送给下方服务，不经过本站。
+                  每位出题人使用自己的 API Key，本站不提供共享密钥。仅在主动使用 AI 时，浏览器将请求内容和 API Key 直接发送给下方服务，不经过本站。
                   接口和模型记在本机；Key 只留在当前页面，刷新或关闭后需重新填写。
                 </>
               ) : (<>
