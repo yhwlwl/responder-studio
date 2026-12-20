@@ -3,6 +3,7 @@ import '../styles/difficulty-reference.css';
 import { inspectQuestion } from './local-question-check.js';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { canSendQuizText } from '../../shared/txt-intake.js';
+import type { StructuredTxtPart } from '../../shared/structured-txt.js';
 import { combineTextBatches, type TextBatch } from './txt-collection.js';
 import { QUESTION_LEVEL_LABELS, QUESTION_TYPE_LABELS } from '../../shared/constants.js';
 import { findDuplicatesForCandidate } from '../../shared/dedup.js';
@@ -17,7 +18,7 @@ interface Props {
   initialSource?: string;
   onSourceChange?: (source:string)=>void;
   localPreview?: ReactNode;
-  uploadedFile?: { filename: string; batches: readonly string[] };
+  uploadedFile?: { filename: string; parts: readonly StructuredTxtPart[] };
   placement: 'editor' | 'workspace';
   currentQuestion: QuestionRecord | null;
   allQuestions: readonly QuestionRecord[];
@@ -82,7 +83,10 @@ export function AiAssistantModal(p: Props) {
     mounted.current = true;
     return () => { mounted.current = false; queue.current.stop = true; };
   }, []);
-  const sources = p.uploadedFile?.batches;
+  const parts = p.uploadedFile?.parts;
+  const sources = useMemo(() => parts?.map(part => part.source), [parts]);
+  const localCount = parts?.filter(part => part.local).length ?? 0;
+  const aiParts = parts?.filter(part => !part.local) ?? [];
   const combined = useMemo(() => sources ? combineTextBatches(sources, batches) : null, [sources, batches]);
   const result = sources ? combined : singleResult;
   const pendingBatches = sources?.flatMap((_, i) => batches[i] ? [] : [i]) ?? [];
@@ -93,7 +97,7 @@ export function AiAssistantModal(p: Props) {
   const completedBatches = batches.filter(batch => batch && 'result' in batch).length;
   const fileReady = Boolean(sources && (completedBatches === sources.length || (acceptPartial && completedBatches > 0 && !pendingBatches.length)));
   const requiresUnmappedReview = Boolean(result?.task === 'format_convert' && result.unmappedLines.length && !reviewedUnmapped);
-  const fileTooLarge = Boolean(sources && (sources.length > 40 || sources.some(s => !canSendQuizText(s))));
+  const fileTooLarge = aiParts.length > 40 || aiParts.some(part => !canSendQuizText(part.source));
   const [sent, setSent] = useState<readonly QuestionRecord[]>([]);
 
   const byok = Boolean(
@@ -102,6 +106,7 @@ export function AiAssistantModal(p: Props) {
     (p.serverConfig.allowClientAiConfig || OFFLINE_BUILD || HOSTED_DIRECT_BUILD),
   );
   const canCall = byok || (!OFFLINE_BUILD && !HOSTED_DIRECT_BUILD && p.serverConfig.aiEnabled);
+  const canStartFile = pendingBatches.some(i => Boolean(parts?.[i]?.local)) || (canCall && !fileTooLarge);
   const destination = byok ? (() => {
     try { return new URL(p.clientAiConfig!.endpoint).host; }
     catch { return '设置中的自定义接口（请核对地址）'; }
@@ -147,7 +152,22 @@ export function AiAssistantModal(p: Props) {
   }
 
   async function organizeFile(indices: readonly number[]) {
-    if (!sources || !canCall || fileTooLarge || queue.current.running || !indices.length) return;
+    if (!parts || queue.current.running || !indices.length) return;
+    const local = indices.filter(i => parts[i].local);
+    const toSend = canCall && !fileTooLarge ? indices.filter(i => !parts[i].local) : [];
+    if (!local.length && !toSend.length) return;
+    if (local.length) setBatches(previous => {
+      const next = [...previous];
+      for (const i of local) {
+        const result = parts[i].local;
+        if (result) next[i] = {result};
+      }
+      return next;
+    });
+    if (!toSend.length) {
+      setStarted(true);
+      return;
+    }
     queue.current = { running:true, stop:false };
     setBusy(true);
     setStarted(true);
@@ -156,11 +176,12 @@ export function AiAssistantModal(p: Props) {
     setReviewedUnmapped(false);
     let cursor = 0;
     const worker = async () => {
-      while (!queue.current.stop && mounted.current && cursor < indices.length) {
-        const i = indices[cursor++];
+      while (!queue.current.stop && mounted.current && cursor < toSend.length) {
+        const i = toSend[cursor++];
+        const part = parts[i];
         let next: TextBatch;
         try {
-          const out = await callAiGenerate({ task:'format_convert', params:{source:sources[i]} }, {
+          const out = await callAiGenerate({ task:'format_convert', params:{source:part.source, ...(part.expectedType === null ? {} : {expectedType:part.expectedType})} }, {
             accessCode:p.accessCode, clientAiConfig:byok ? p.clientAiConfig : null, preferClientDirect:OFFLINE_BUILD,
           });
           if (out.task !== 'format_convert' || !out.candidates.length) throw new Error('没有识别到题目。');
@@ -175,7 +196,7 @@ export function AiAssistantModal(p: Props) {
         });
       }
     };
-    try { await Promise.all(Array.from({length:Math.min(2,indices.length)}, () => worker())); }
+    try { await Promise.all(Array.from({length:Math.min(2,toSend.length)}, () => worker())); }
     finally {
       queue.current.running = false;
       if (mounted.current) { setBusy(false); setPausing(false); }
@@ -256,7 +277,7 @@ export function AiAssistantModal(p: Props) {
           <button type="button" className="btn btn-sm btn-ghost" disabled={busy} onClick={p.onClose}>{inline ? '收起' : '返回题库'}</button>
         </header>}
         <div className="ai-surface-body">
-          {!canCall && !p.localPreview && <div className="inline-alert warn">
+          {!canCall && !p.localPreview && (!sources || aiParts.length > 0) && <div className="inline-alert warn">
             {HOSTED_DIRECT_BUILD ? '先在设置填写自己的接口、模型和 API Key。' : '当前未配置 AI。手工出题和导入导出不受影响。'}
             <button type="button" className="btn btn-sm" onClick={p.onOpenSettings}>打开设置</button>
           </div>}
@@ -274,9 +295,11 @@ export function AiAssistantModal(p: Props) {
               {p.uploadedFile ? <>
                 <div className="txt-batch-bar">
                   <span>{p.uploadedFile.filename}</span>
-                  {started && <span role="status">已完成 {completedBatches} / {sources?.length} 段{failedBatches.length ? ` · ${failedBatches.length} 段待重试` : ''}</span>}
+                  {started && <span role="status">{aiParts.length
+                    ? `已完成 ${completedBatches} / ${sources?.length} 段${failedBatches.length ? ` · ${failedBatches.length} 段待重试` : ''}`
+                    : `本机整理完成${localCount > 0 ? ' · 未发送给 AI' : ''}`}</span>}
                 </div>
-                {fileTooLarge && <p role="alert">文件过长或找不到安全的题目分隔。请按完整题目拆成较小的文件，原文没有截断。</p>}
+                {fileTooLarge && <p role="alert">待 AI 整理的文字过长，请把这部分按完整题目拆成较小的文件。原文没有截断。</p>}
                 <details><summary>查看文件原文</summary><textarea aria-label="文件原文" className="textarea" rows={7} value={source} readOnly /></details>
               </> : <>
                 <div className="field-head"><label className="field-label" htmlFor="ai-source-text">粘贴题目原文</label></div>
@@ -349,7 +372,7 @@ export function AiAssistantModal(p: Props) {
           )}
           {batchTooLarge && <p role="alert">所选题的文字太多，请减少题目数量后再处理。</p>}
           {!p.localPreview && <div className="ai-send-note">
-            {sources ? <>点「整理整份」后，文件文字会分段发送至 {destination}，不会自动存入题库。</> : task === 'assess_difficulty' ? <>点「评估难度」才会将所选题目、标准和参考题发送至 {destination}。</> : inline ? <>只发送本题文字至 {destination}，不发送附件。</> : <>将发送至 {destination}：{task === 'format_convert' ? '上方粘贴的原文' : `选中的 ${chosen.length} 道题`}。不发送附件或整个题库。</>}
+            {sources ? (aiParts.length ? <>可识别的题在本机整理；仅未识别的部分会在你点击后发送至 {destination}。</> : <>本机整理，不发送给 AI，也不会自动存入题库。</>) : task === 'assess_difficulty' ? <>点「评估难度」才会将所选题目、标准和参考题发送至 {destination}。</> : inline ? <>只发送本题文字至 {destination}，不发送附件。</> : <>将发送至 {destination}：{task === 'format_convert' ? '上方粘贴的原文' : `选中的 ${chosen.length} 道题`}。不发送附件或整个题库。</>}
           </div>}
 
           {failedBatches.length > 0 && <div className="inline-alert warn txt-failed" role="alert">
@@ -365,7 +388,13 @@ export function AiAssistantModal(p: Props) {
           </div>}
           {error && <div className="inline-alert err" role="alert">{error}</div>}
           {!p.localPreview && result?.task === 'format_convert' && <section aria-label="格式整理结果">
-            <div className="ai-results-head"><div><h3>核对原文和提取结果</h3><p className="ai-small">可导入 {readyToImport.length} 道 · 待补 {result.candidates.length-readyToImport.length} 道</p></div>
+            <div className="ai-results-head"><div><h3>核对原文和提取结果</h3><p className="ai-small">可导入 {readyToImport.length} 道 · 待补 {result.candidates.length-readyToImport.length} 道</p>
+                {sources && <p className="ai-small" aria-label="题型数量">
+                  {[0,1,2].map(type => {
+                    const count = result.candidates.filter(q => q.type === type).length;
+                    return `${type === 2 ? '线索题' : QUESTION_TYPE_LABELS[type as 0|1]} ${count}`;
+                  }).join(' · ')}
+                </p>}</div>
               {(!sources || fileReady) && readyToImport.length > 0 && <div className="txt-batch-bar">
                 <button type="button" className="btn btn-sm" disabled={busy || requiresUnmappedReview}
                   onClick={() => setPicked(allPicked ? [] : readyToImport)}>{allPicked ? '取消全选' : '全选可导入题目'}</button>
@@ -462,7 +491,7 @@ export function AiAssistantModal(p: Props) {
         {!p.localPreview && <div className="ai-surface-actions">
           {sources ? <>
             {busy && !fileReady ? <button type="button" className="btn" disabled={pausing} onClick={() => { queue.current.stop = true; setPausing(true); }}>{pausing ? '当前请求结束后暂停…' : '暂停整理'}</button> :
-              pendingBatches.length > 0 ? <button type="button" className="btn btn-primary" disabled={!canCall || fileTooLarge}
+              pendingBatches.length > 0 ? <button type="button" className="btn btn-primary" disabled={!canStartFile}
                 onClick={() => void organizeFile(pendingBatches)}>{started ? '继续整理' : '整理整份'}</button> :
               failedBatches.length > 1 && <button type="button" className="btn" disabled={!canCall}
                 onClick={() => void organizeFile(failedBatches.map(b=>b.index))}>重试失败部分</button>}

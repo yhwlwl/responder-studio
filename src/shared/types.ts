@@ -108,6 +108,7 @@ export interface AiGenerateRequest {
   task: AiTaskType;
   params: {
     source?: string;
+    expectedType?: QuestionType;
     blockedSlots?: number[];
     items?: AiItem[];
     audience?: string;

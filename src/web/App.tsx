@@ -1,5 +1,5 @@
 import { QUESTION_LEVEL_LABELS, QUESTION_TYPE_LABELS } from '../shared/constants.js';
-import { batchUploadedQuizText } from '../shared/txt-intake.js';
+import { planStructuredTxt, type StructuredTxtPart } from '../shared/structured-txt.js';
 import { parseLegacyTxt } from '../shared/legacy-txt.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
@@ -128,9 +128,9 @@ export function App() {
     | { kind: 'ai'; task: Exclude<AiTaskType, 'suggest_distractors' | 'suggest_clues' | 'polish_stem' | 'review_and_polish'>; single?: boolean }
   >(null);
   const [importSource, setImportSource] = useState('');
-  const [txtUpload, setTxtUpload] = useState<{ revision: number; filename: string; batches: string[] } | null>(null);
+  const [txtUpload, setTxtUpload] = useState<{ revision: number; filename: string; parts: StructuredTxtPart[]; source: string } | null>(null);
   const txtRevision = useRef(0);
-  const sourceDraft = txtUpload?.batches.join('') ?? importSource;
+  const sourceDraft = txtUpload?.source ?? importSource;
   const [importMode, setImportMode] = useState<'file' | 'text'>('file');
   const [localImportBusy, setLocalImportBusy] = useState(false);
   const [batchIds, setBatchIds] = useState<string[]>([]);
@@ -553,7 +553,7 @@ export function App() {
     setModal({ kind:'import' });
   }
   function organizeUploadedTxt(filename: string, text: string) {
-    setTxtUpload({ revision: ++txtRevision.current, filename, batches: batchUploadedQuizText(text) });
+    setTxtUpload({ revision: ++txtRevision.current, filename, parts: planStructuredTxt(text), source: text });
     setImportMode('text');
   }
   function finishAiImport() {

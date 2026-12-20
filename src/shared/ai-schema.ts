@@ -27,7 +27,7 @@ export function aiInput(req: AiGenerateRequest): AiGenerateRequest['params'] {
   if (req.task === 'format_convert') {
     const source = str(p.source, MAX_SOURCE_BYTES);
     if (!source.trim() || source.split(/\r\n|\n|\r/).length > 400) fail();
-    return {source};
+    return {source, ...(p.expectedType === undefined ? {} : { expectedType: typeOf(p.expectedType) })};
   }
   const items: AiItem[] = arr(p.items, MAX_ITEMS).map((v) => {
     const q = obj(v);
@@ -86,6 +86,9 @@ export function buildAiMessages(req: AiGenerateRequest) {
   if (req.task === 'format_convert') {
     data = input.source!.split(/\r\n|\n|\r/).map((text,i)=>({line:i+1,text}));
     instruction = '只定位原文明示的字段，不复述、改写、补写或猜答案。输出 {"questions":[{"type":0,"content":[[1,"题干原文"]],"answer":[[6,"A"]],"options":[[[2,"选项原文"]],null,null,null],"info":[],"notes":[]}]}。type: 0选择、1填空、2信息、不确定填null。每字段用[行号,该行唯一连续原文]列表；原文重复时用[行号,连续原文,起始列]，起始列为该行从零起算的 UTF-16 码元偏移（例如“A. A”中的选项文字用[行号,"A",3]）。缺项为空列表；options/info 必须保持 A-D/1-4 顺序，缺的槽填null。只允许从明确的“答案：…”字段取答案；没有明确标识或识别不确定则留空。不要把选项标签、线索序号（例如①②③④）、题号或“答案：”当正文。选择题答案只能是明确标出的 A-D，或原文答案与唯一选项完全相同。';
+    if (input.expectedType !== undefined) {
+      instruction += `原文分组已明确题型：type 必须是 ${input.expectedType}，不得为了让结果完整改成其他题型。保持缺项为空。`;
+    }
   } else if (req.task === 'suggest_distractors') {
     instruction = '只给已有选择题补文字干扰项；题干、正确答案、现有选项不可重写。slot 是从 0 开始的选项索引，只能填空白且不在 blockedSlots 中的错误选项。不确定时宁可留空。不能建议同义正确答案，也不要重复现有选项或其他建议。只返回 {"suggestions":[{"slot":1,"text":"干扰项"}]}。';
   } else if (req.task === 'suggest_clues') {
@@ -192,6 +195,9 @@ export function validateAiTaskResponse(req: AiGenerateRequest, raw: string): AiG
         return str(slices.join('\n'),cap);
       }
       const type = q.type === null ? null : typeOf(q.type);
+      if (input.expectedType !== undefined && type !== input.expectedType) {
+        throw new Error('整理结果的题型与原文标注不符，未计为可导入。请重试本段。');
+      }
       const content = pick(q.content,MAX_CONTENT_BYTES), notes = pick(q.notes,MAX_NOTES_BYTES);
       let answer = pick(q.answer,MAX_ANSWER_BYTES,true);
       // For choices, normalize only an explicit answer token or a unique literal option match.
