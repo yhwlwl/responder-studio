@@ -1,3 +1,5 @@
+import { runReviewQueue } from '../../shared/review-queue.js';
+import { ReviewIssueCard } from './ReviewIssueCard.js';
 import { emptyDifficultyReference, loadDifficultyReference, referenceIssue, saveDifficultyReference, type DifficultyReference } from '../db/difficulty-reference.js';
 import '../styles/difficulty-reference.css';
 import { inspectQuestion } from './local-question-check.js';
@@ -7,7 +9,7 @@ import type { StructuredTxtPart } from '../../shared/structured-txt.js';
 import { combineTextBatches, type TextBatch } from './txt-collection.js';
 import { QUESTION_LEVEL_LABELS, QUESTION_TYPE_LABELS } from '../../shared/constants.js';
 import { findDuplicatesForCandidate } from '../../shared/dedup.js';
-import type { AiGenerateResult, AiTaskType, ClientAiConfig, PublicServerConfig, QuestionRecord } from '../../shared/types.js';
+import type { AiGenerateResult, AiTaskType, ClientAiConfig, PublicServerConfig, QuestionRecord, ReviewEdit, ReviewIssue } from '../../shared/types.js';
 import { generateUuidV4 } from '../../shared/uuid.js';
 import { callAiGenerate, HOSTED_DIRECT_BUILD, OFFLINE_BUILD } from '../api/ai-client.js';
 
@@ -27,6 +29,7 @@ interface Props {
   accessCode: string;
   clientAiConfig: ClientAiConfig | null;
   onAddDrafts: (records: QuestionRecord[]) => Promise<void>;
+  onApplyReviewEdit: (snapshot:QuestionRecord, edit:ReviewEdit)=>Promise<boolean>;
   onApplyLevel: (snapshot: QuestionRecord, level: 1 | 2 | 3) => Promise<boolean>;
   onOpenSettings: () => void;
   onJumpToField: (uid: string, field: string) => void;
@@ -68,7 +71,8 @@ export function AiAssistantModal(p: Props) {
   const [selected, setSelected] = useState<string[]>(p.currentQuestion ? [p.currentQuestion.uid] : [...(p.initialSelectedUids??[])]);
   const [picked, setPicked] = useState<number[]>([]);
   const [applied, setApplied] = useState<string[]>([]);
-  const [focused, setFocused] = useState<string | null>(null);
+  const [reviewRows,setReviewRows]=useState<Record<string,{issues?:ReviewIssue[];error?:string}>>({});
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [singleResult, setResult] = useState<AiGenerateResult | null>(null);
@@ -131,6 +135,7 @@ export function AiAssistantModal(p: Props) {
   const sourceLines = source.split(/\r\n|\n|\r/);
   const oversizedSource = sources ? fileTooLarge : !canSendQuizText(source);
   const byResultId = (id: string) => sent[Number(id) - 1];
+  const reviewRetryIds=sent.flatMap((q,i)=>reviewRows[String(i+1)]?.error && sameQuestion(p.allQuestions.find(x=>x.uid===q.uid),q)?[String(i+1)]:[]);
   const dup = useMemo(() => {
     if (result?.task !== 'format_convert') return [];
     const candidates = result.candidates.map((x, i) => ({ ...x, uid: `format-${i}` }));
@@ -148,7 +153,8 @@ export function AiAssistantModal(p: Props) {
     setPicked([]);
     setReviewedUnmapped(false);
     setApplied([]);
-    setFocused(null);
+    setReviewRows({});
+    setSent([]);
   }
 
   async function organizeFile(indices: readonly number[]) {
@@ -203,10 +209,36 @@ export function AiAssistantModal(p: Props) {
     }
   }
 
+  async function runReview(retry?: readonly string[],refresh=false) {
+    if (!canCall || queue.current.running) return;
+    const snapshots=retry ? sent.map((q,i)=>refresh&&retry.includes(String(i+1)) ? (p.allQuestions.find(x=>x.uid===q.uid)??q):q) : chosen;
+    const selectedItems=retry ? snapshots.map((q,i)=>({id:String(i+1),type:q.type,content:q.content,answer:q.answer,
+      ...(q.type===0&&q.options?{options:q.options}:{}),...(q.type===2&&q.info?{info:q.info}:{})})) : items;
+    const work=selectedItems.filter(q=>!retry||retry.includes(q.id));
+    if(!work.length)return;
+    queue.current={running:true,stop:false};setBusy(true);
+    if(!retry){resetResult();setSent(snapshots);}
+    else {setReviewRows(prev=>Object.fromEntries(Object.entries(prev).filter(([id])=>!retry.includes(id))));if(refresh){setSent(snapshots);setApplied(prev=>prev.filter(id=>!retry.includes(id)));}}
+    try{await runReviewQueue(work,item=>callAiGenerate({task:'review',params:{items:[item]}},{accessCode:p.accessCode,
+      clientAiConfig:byok?p.clientAiConfig:null,preferClientDirect:OFFLINE_BUILD}),
+      (id,row)=>setReviewRows(prev=>({...prev,[id]:row})),()=>mounted.current&&!queue.current.stop);}
+    finally{queue.current.running=false;if(mounted.current)setBusy(false);}
+  }
+  async function applyReview(id:string,edit:ReviewEdit){
+    const snapshot=byResultId(id);
+    if(!snapshot)return;
+    setBusy(true);
+    try{
+      if(await p.onApplyReviewEdit(snapshot,edit))setApplied(prev=>[...prev,id]);
+      else p.onError('原题已更新，修改未保存，请重新审阅。');
+    }catch{p.onError('修改未保存。');}
+    finally{setBusy(false);}
+  }
   async function run() {
     if (p.localPreview || !canCall || batchTooLarge ||
         (task === 'format_convert' ? !source.trim() || oversizedSource : !chosen.length) ||
         (task === 'assess_difficulty' && (!audience.trim() || referenceError))) return;
+    if(task==='review'){await runReview();return;}
     setBusy(true);
     resetResult();
     setSent(chosen);
@@ -452,24 +484,22 @@ export function AiAssistantModal(p: Props) {
               </div>,
             ))}
           </section>}
-          {result?.task === 'review' && <section aria-label="审阅结果" style={{ overflowWrap: 'anywhere' }}>
+          {task==='review' && sent.length>0 && <section aria-label="审阅结果">
             <h3>审阅结果</h3>
-            {!result.issues.length && <p>本次未发现可指出的问题，不等同于事实已核实。</p>}
-            {[...result.issues].sort((a, b) =>
-              Object.keys(severityNames).indexOf(a.severity) - Object.keys(severityNames).indexOf(b.severity))
-              .map((issue, i) => <div key={i} className="field ai-result-card">
-                <button type="button" className={`ai-issue ai-issue--${issue.severity}`} aria-expanded={focused === String(i)}
-                  onClick={() => setFocused((old) => old === String(i) ? null : String(i))}>
-                  {severityNames[issue.severity]}{!inline && ` · 第 ${issue.id} 题`} · {fields[issue.field] ?? (issue.field.startsWith('options.') ? `选项 ${String.fromCharCode(65 + Number(issue.field.slice(8)))}` : issue.field.startsWith('info.') ? `线索 ${Number(issue.field.slice(5)) + 1}` : issue.field)}
-                </button>
-                <div>{issue.message}</div>
-                <blockquote className="ai-evidence">{issue.evidence}</blockquote>
-                {focused === String(i) && <div>
-                  {!inline && <div>题干：{byResultId(issue.id)?.content || '无文本题干'}</div>}
-                  {byResultId(issue.id) && <button className="btn btn-sm" type="button" disabled={busy}
-                    onClick={() => p.onJumpToField(byResultId(issue.id).uid, issue.field)}>{inline ? '定位到字段' : '打开这道题'}</button>}
-                </div>}
-              </div>)}
+            <p role="status">已审阅 {sent.filter((_,i)=>reviewRows[String(i+1)] && !reviewRows[String(i+1)].error).length}/{sent.length} 道 · 失败 {sent.filter((_,i)=>reviewRows[String(i+1)]?.error).length} 道</p>
+            {sent.map((q,i)=>{
+              const id=String(i+1),row=reviewRows[id],stale=!sameQuestion(p.allQuestions.find(x=>x.uid===q.uid),q);
+              return <div key={q.uid} className="field ai-result-card">
+                <strong>第 {id} 题 · {q.content.slice(0,80)||'未填写题干'}</strong>
+                {!row?<p>{busy?'等待审阅…':'尚未审阅'}</p>:row.error?<><p role="alert">AI 审阅未完成：{row.error}</p>
+                  <button type="button" className="btn btn-sm" disabled={busy||stale} onClick={()=>void runReview([id])}>重试本题</button></>:!row.issues?.length?<p>本次未发现问题，仍需人工确认事实。</p>:null}
+                {applied.includes(id)&&<p role="status">已采纳，原题已更新。</p>}
+                {stale&&<button type="button" className="btn btn-sm" disabled={busy||!p.allQuestions.some(x=>x.uid===q.uid)} onClick={()=>void runReview([id],true)}>重新审阅本题</button>}
+                {row?.issues?.map((issue,j)=><ReviewIssueCard key={j} issue={issue} busy={busy} stale={stale}
+                  label={severityNames[issue.severity]+' · '+(fields[issue.field]??issue.field)}
+                  onJump={()=>p.onJumpToField(q.uid,issue.field)} onApply={edit=>applyReview(id,edit)}/>)}
+              </div>;
+            })}
           </section>}
           {result?.task === 'assess_difficulty' && <section aria-label="难度评估结果" style={{ overflowWrap: 'anywhere' }}>
             <h3>难度建议</h3>
@@ -496,10 +526,10 @@ export function AiAssistantModal(p: Props) {
                 onClick={() => void organizeFile(pendingBatches)}>{started ? '继续整理' : '整理整份'}</button> :
               failedBatches.length > 1 && <button type="button" className="btn" disabled={!canCall}
                 onClick={() => void organizeFile(failedBatches.map(b=>b.index))}>重试失败部分</button>}
-          </> : <>          <button type="button" className={`btn ${result ? '' : 'btn-primary'}`} onClick={() => void run()}
-            disabled={busy || !canCall || batchTooLarge || (task === 'format_convert' ? !source.trim() || oversizedSource : !chosen.length) ||
+          </> : <>          <button type="button" className={`btn ${result ? '' : 'btn-primary'}`} onClick={() => void (task==='review' && sent.length ? runReview(reviewRetryIds) : run())}
+            disabled={busy || (task==='review' && sent.length>0 && !reviewRetryIds.length) || !canCall || batchTooLarge || (task === 'format_convert' ? !source.trim() || oversizedSource : !chosen.length) ||
               (task === 'assess_difficulty' && (!audience.trim() || Boolean(referenceError)))}>
-            {busy ? '处理中…' : result ? '重新处理' : task === 'format_convert' ? '整理题目' : task === 'review' ? '开始审阅' : '评估难度'}
+            {busy ? '处理中…' : task==='review'&&sent.length>0 ? '重试失败题目' : result ? '重新处理' : task === 'format_convert' ? '整理题目' : task === 'review' ? '开始审阅' : '评估难度'}
           </button>
 </>}
           {task === 'format_convert' && result?.task === 'format_convert' &&

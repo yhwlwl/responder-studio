@@ -55,3 +55,69 @@ describe('structured TXT parsing before AI partitioning', () => {
     expect(planStructuredTxt(duplicateAnswer)).toEqual([{source:duplicateAnswer,expectedType:null,local:null}]);
   });
 });
+
+describe('explicit mixed human-note formats', () => {
+  it('locally handles semicolon options, ordinal answers, short-answer labels and clue aliases without correcting factual errors', () => {
+    const source = [
+      '1）光的折射现象？','(A) 筷子弯折；(B) 平面镜中的像；(C) 日食；(D) 小孔成像。','暂定答案：B','',
+      '2. 抛两枚硬币恰有一枚正面？','选项 | 1/4 | 1/2 | 3/4 | 1/8','答案在第二项。','',
+      '——下面是几个短答——','· 光速大约为每秒______米每秒。','答：3×10^8','',
+      '【猜一个数学对象】','提示甲：莫比乌斯带可以用一张纸条制作。','再提示：表面可连续移动。','第三个提示：只有一个边界分量。','最后提示：将纸条旋转半周后粘合。','谜底 / 莫比乌斯带',''
+    ].join('\n');
+    const parts=planStructuredTxt(source);
+    const qs=parts.flatMap(p=>p.local?.candidates??[]);
+    expect(parts.map(p=>p.source).join('')).toBe(source);
+    expect(parts.every(p=>p.local!==null)).toBe(true);
+    expect(qs.map(q=>q.type)).toEqual([0,0,1,2]);
+    expect(qs.map(q=>q.answer)).toEqual(['B','B','3×10^8','莫比乌斯带']);
+    expect(qs[2].content).toContain('每秒______米每秒');
+    expect(qs[3].info[0]).toContain('莫比乌斯带');
+    expect(qs.every(q=>q.missingFields.length===0)).toBe(true);
+  });
+  it('preserves three marked clues and never invents the fourth', () => {
+    const src='【猜器件】\n线索：(1) 透明；(2) 中间厚；(3) 会聚。\n底稿答案：凸透镜';
+    const q=planStructuredTxt(src)[0].local?.candidates[0];
+    expect(q?.type).toBe(2);
+    expect(q?.info).toEqual(['透明','中间厚','会聚。','']);
+    expect(q?.missingFields).toEqual(['线索 4']);
+  });
+  it('does not treat an ordinal answer as a fill-in answer', () => {
+    const src='填空题\n1. 写出名称。\n答案在第二项。';
+    expect(planStructuredTxt(src)[0].local).toBeNull();
+  });
+});
+
+describe('mixed-format fail-closed behavior', () => {
+  it('retains circled statements within a normal fill-in stem', () => {
+    const text='1. ①甲 ②乙 ③丙 ④丁，描述中正确的是哪一项？\n答案：乙';
+    const q=planStructuredTxt(text)[0].local?.candidates[0];
+    expect(q?.type).toBe(1);
+    expect(q?.content).toBe('①甲 ②乙 ③丙 ④丁，描述中正确的是哪一项？');
+  });
+  it('does not merge malformed inline options or clues with another slot', () => {
+    const malformed=[
+      '1. 题目？\n(A) 甲；(C) 丙；(D) 丁\n答案：A',
+      '1. 题目？\n(A) 甲；(B) 乙；(C) 丙；(D) 丁；(E) 戊\n答案：A',
+      '【猜器件】\n线索：(1) 透明；(2) 中厚；(3) 会聚；(5) 放大\n底稿答案：凸透镜',
+      '【猜器件】\n再提示：会聚\n谜底 / 凸透镜',
+      '1. 题目：①甲②乙③丙④丁⑤戊\n我标的正确项是 ①。'
+    ];
+    for (const raw of malformed) {
+      const parts=planStructuredTxt(raw);
+      expect(parts.map(p=>p.source).join('')).toBe(raw);
+      expect(parts.every(p=>p.local===null)).toBe(true);
+    }
+  });
+  it('does not carry a standalone riddle type into the next numbered item', () => {
+    const text='【猜器件】\n线索：(1) 透明；(2) 中间厚；(3) 会聚\n谜底 / 凸透镜\n\n2. 填空题题干？\n答案：乙';
+    const qs=planStructuredTxt(text).flatMap(p=>p.local?.candidates??[]);
+    expect(qs.map(q=>q.type)).toEqual([2,1]);
+    expect(qs[0].missingFields).toEqual(['线索 4']);
+  });
+  it('keeps unrecognized material instead of swallowing the entire part', () => {
+    const text='1. 题目？\n(A) 甲；(B) 乙；(C) 丙；(D) 丁\n未识别原文，不能自动丢弃。\n暂定答案：B';
+    const parts=planStructuredTxt(text);
+    expect(parts.map(p=>p.source).join('')).toBe(text);
+    expect(parts.every(p=>p.local===null)).toBe(true);
+  });
+});

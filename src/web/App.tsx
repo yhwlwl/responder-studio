@@ -41,6 +41,7 @@ import {
   putMediaRecord,
   putQuestion,
   replaceQuestionStem,
+  replaceQuestionField,
   putQuestionsBatch,
 } from './db/indexed-db.js';
 import { formatBytes, type IngestedMediaOutcome } from './media/media-utils.js';
@@ -598,6 +599,12 @@ export function App() {
           accessCode={accessCode}
           clientAiConfig={activeClientAi}
           onAddDrafts={handleAddAiDrafts}
+          onApplyReviewEdit={async (snapshot,edit)=>{
+            const updated=await replaceQuestionField(snapshot,edit,nickname.trim());
+            if(!updated)return false;
+            setQuestions(prev=>prev.map(q=>q.uid===updated.uid&&JSON.stringify(q)===JSON.stringify(snapshot)?updated:q));
+            setDirty(true);return true;
+          }}
           onApplyLevel={async (snapshot, level) => {
             const current = questions.find((q) => q.uid === snapshot.uid);
             if (!current || JSON.stringify(current) !== JSON.stringify(snapshot)) return false;
@@ -729,6 +736,12 @@ export function App() {
           aiAvailable={aiAvailable}
           aiDestination={aiDestination}
           onChange={(next) => void handleUpdateQuestion(next)}
+          onApplyReviewedField={async (snapshot,edit)=>{
+            const updated=await replaceQuestionField(snapshot,edit,nickname.trim());
+            if(!updated)return false;
+            setQuestions(prev=>prev.map(q=>q.uid===updated.uid&&JSON.stringify(q)===JSON.stringify(snapshot)?updated:q));
+            setDirty(true);return true;
+          }}
           onApplyReviewedStem={async (snapshot,content) => {
             const updated=await replaceQuestionStem(snapshot,content,nickname.trim());
             if(!updated) return false;

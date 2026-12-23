@@ -1,3 +1,5 @@
+import { applyReviewEdit } from '../../shared/review-edits.js';
+import type { ReviewEdit } from '../../shared/types.js';
 import type { QuestionRecord, StoredMediaMeta, StoredMediaRecord } from '../../shared/types.js';
 
 const DB_NAME = 'responder-studio-db';
@@ -61,6 +63,12 @@ export async function putQuestion(question: QuestionRecord): Promise<void> {
 }
 
 export async function replaceQuestionStem(snapshot: QuestionRecord, content: string, editor: string): Promise<QuestionRecord | null> {
+  return replaceQuestion(snapshot, editor, current => ({...current,content}));
+}
+export async function replaceQuestionField(snapshot:QuestionRecord, edit:ReviewEdit, editor:string):Promise<QuestionRecord|null>{
+  return replaceQuestion(snapshot,editor,current=>applyReviewEdit(current,edit));
+}
+async function replaceQuestion(snapshot: QuestionRecord, editor: string, change:(current:QuestionRecord)=>QuestionRecord|null):Promise<QuestionRecord|null>{
   const db = await openDatabase();
   const tx = db.transaction(STORE_QUESTIONS, 'readwrite');
   const store = tx.objectStore(STORE_QUESTIONS);
@@ -71,7 +79,9 @@ export async function replaceQuestionStem(snapshot: QuestionRecord, content: str
     req.onsuccess = () => {
       const current = req.result as QuestionRecord | undefined;
       if (!current || JSON.stringify(current) !== JSON.stringify(snapshot)) { resolve(null); return; }
-      const updated = {...current,content,updated_by:editor || current.updated_by,updatedAt:new Date().toISOString()};
+      const changed=change(current);
+      if(!changed){resolve(null);return;}
+      const updated = {...changed,updated_by:editor || current.updated_by,updatedAt:new Date().toISOString()};
       store.put(updated);
       resolve(updated);
     };

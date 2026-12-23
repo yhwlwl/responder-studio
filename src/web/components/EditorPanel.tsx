@@ -1,3 +1,6 @@
+import { localReviewIssues, mergeReviewIssues } from '../../shared/review-edits.js';
+import { ReviewIssueCard } from './ReviewIssueCard.js';
+import type { ReviewEdit } from '../../shared/types.js';
 import { inspectQuestion } from './local-question-check.js';
 import { useRef, useState, type ReactNode } from 'react';
 import {
@@ -33,6 +36,7 @@ interface EditorPanelProps {
   requestAuthoringAid?: AuthoringAidRequest;
   requestDistractors?: (item: AiItem, blockedSlots: number[]) => Promise<AiGenerateResult>;
   onChange: (next: QuestionRecord) => void;
+  onApplyReviewedField:(snapshot:QuestionRecord,edit:ReviewEdit)=>Promise<boolean>;
   onApplyReviewedStem: (snapshot: QuestionRecord, content:string) => Promise<boolean>;
   onSaveMedia: (outcome: IngestedMediaOutcome) => Promise<void>;
   onDuplicate: () => void;
@@ -53,6 +57,7 @@ export function EditorPanel({
   requestAuthoringAid,
   onChange,
   onApplyReviewedStem,
+  onApplyReviewedField,
   onSaveMedia,
   onDuplicate,
   onDelete,
@@ -181,7 +186,7 @@ export function EditorPanel({
 
         {requestAuthoringAid && (
           <ContextReviewPanel key={'review-'+question.uid} question={question} request={requestAuthoringAid}
-            getCurrent={()=>latestQuestion.current} onApply={onApplyReviewedStem} />
+            getCurrent={()=>latestQuestion.current} onApply={onApplyReviewedStem} onApplyField={onApplyReviewedField} />
         )}
         {aiPanel}
 
@@ -615,8 +620,8 @@ function AuthoringAidPanel({kind, question, request, getCurrent, onChange}:{
 }
 
 
-function ContextReviewPanel({question, request, getCurrent, onApply}:{
-  question:QuestionRecord;request:AuthoringAidRequest; getCurrent:()=>QuestionRecord|null; onApply:(snapshot:QuestionRecord,content:string)=>Promise<boolean>;
+function ContextReviewPanel({question, request, getCurrent, onApply,onApplyField}:{
+  question:QuestionRecord;request:AuthoringAidRequest; getCurrent:()=>QuestionRecord|null; onApply:(snapshot:QuestionRecord,content:string)=>Promise<boolean>;onApplyField:(snapshot:QuestionRecord,edit:ReviewEdit)=>Promise<boolean>;
 }) {
   const [open,setOpen]=useState(false);
   const [busy,setBusy]=useState(false);
@@ -655,7 +660,17 @@ function ContextReviewPanel({question, request, getCurrent, onApply}:{
     }catch{setMessage('未能保存题干，原题不变。');}
     finally{setBusy(false);}
   }
-  const findings=(activeReview?.issues.length??0)+(polish?.flags.length??0);
+  async function applyField(edit:ReviewEdit){
+    const current=getCurrent();
+    if(!current||JSON.stringify(current)!==snapshot){setMessage('原题已更新，请重新审阅。');return;}
+    setBusy(true);
+    try{
+      if(!await onApplyField(current,edit)){setMessage('原题已更新或修改不适用，请人工核对。');return;}
+      setReview(null);setMessage('已采纳修改，其他字段未改。');
+    }catch{setMessage('未能保存，原题不变。');}finally{setBusy(false);}
+  }
+  const issues=mergeReviewIssues(activeReview?.issues??[],localReviewIssues(question));
+  const findings=issues.length+(polish?.flags.length??0);
   const hasDiff=Boolean(polish?.text.trim() && polish.text!==question.content);
   return <section className="field editor-author-aid studio-review" aria-label="单题 AI 审阅" aria-busy={busy}>
     <div className="studio-review-bar">
@@ -675,11 +690,9 @@ function ContextReviewPanel({question, request, getCurrent, onApply}:{
         </div>
       </details>}
       {review&&!activeReview&&<p role="status">原题已更新，请重新审阅。</p>}
-      {activeReview&&<div className="studio-review-findings">
+      {(activeReview||issues.length>0)&&<div className="studio-review-findings">
         {findings>0 && <h3>需核对 · {findings} 处</h3>}
-        {activeReview.issues.map((i,j)=><div key={j} className="field">
-          <span>{i.message}</span><blockquote className="ai-evidence">{i.evidence}</blockquote>
-        </div>)}
+        {issues.map((i,j)=><ReviewIssueCard key={j} issue={i} busy={busy} stale={Boolean(review&&!activeReview)} onJump={()=>document.getElementById(`q-${i.field}`)?.focus()} onApply={applyField}/>)}
         {polish?.flags.map((f,i)=><div key={'flag'+i} className="field">
           <span>{f.message}</span><blockquote className="ai-evidence">{f.evidence}</blockquote>
         </div>)}

@@ -128,13 +128,16 @@ export interface FormatCandidate {
   sourceLines: number[];
 }
 
+export type ReviewField = 'content' | 'answer' | `options.${0|1|2|3}` | `info.${0|1|2|3}`;
+export interface ReviewEdit { field: ReviewField; before: string; after: string }
+export interface ReviewIssue { id:string; severity:'error'|'warning'|'suggestion'; field:string; evidence:string; message:string; edit?:ReviewEdit }
 export type AiGenerateResult =
   | { task: 'suggest_clues'; suggestions: Array<{slot:number;text:string;evidence:string}> }
-  | { task: 'review_and_polish'; issues: Array<{id:string;severity:'error'|'warning'|'suggestion';field:string;evidence:string;message:string}>; polish:{text:string;flags:Array<{evidence:string;message:string}>}|null }
+  | { task: 'review_and_polish'; issues: ReviewIssue[]; polish:{text:string;flags:Array<{evidence:string;message:string}>}|null }
   | { task: 'polish_stem'; text:string; flags:Array<{evidence:string;message:string}> }
   | { task: 'suggest_distractors'; suggestions: Array<{slot: number; text: string}> }
   | { task: 'format_convert'; candidates: FormatCandidate[]; unmappedLines: number[] }
-  | { task: 'review'; issues: Array<{id: string; severity: 'error' | 'warning' | 'suggestion'; field: string; evidence: string; message: string}> }
+  | { task: 'review'; issues: ReviewIssue[] }
   | { task: 'assess_difficulty'; ratings: Array<{id: string; level: 1 | 2 | 3 | null; reason: string}> };
 
 export interface PublicServerConfig {
